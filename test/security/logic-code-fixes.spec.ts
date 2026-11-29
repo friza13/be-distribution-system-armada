@@ -878,4 +878,73 @@ describe('approved security and logic fixes', () => {
     expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(2);
   });
 
+  it('returns driverName in initiateCallSession for both new sessions and pending reuse', async () => {
+    const driver = {
+      id: 'driver-1',
+      displayName: 'Budi Driver',
+      user: { username: 'budi_user' },
+    };
+    const createdSession = {
+      id: 'sess-1',
+      type: 'VIDEO',
+      ownerId: 'owner-1',
+      driverId: 'driver-1',
+      deliveryId: 'del-1',
+      status: 'PENDING',
+      createdAt: new Date(),
+      expiresAt: new Date(Date.now() + 45000),
+    };
+    const refreshedSession = {
+      ...createdSession,
+      id: 'sess-pending-1',
+      expiresAt: new Date(Date.now() + 45000),
+    };
+
+    const prisma = {
+      driver: { findUnique: jest.fn().mockResolvedValue(driver) },
+      delivery: { findUnique: jest.fn().mockResolvedValue({ id: 'del-1', createdBy: 'owner-1', driverId: 'driver-1' }) },
+      realtimeSession: {
+        findFirst: jest.fn()
+          .mockResolvedValueOnce(null)
+          .mockResolvedValueOnce(createdSession),
+        create: jest.fn().mockResolvedValue(createdSession),
+        update: jest.fn().mockResolvedValue(refreshedSession),
+        updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+      },
+      auditLog: { create: jest.fn() },
+    };
+
+    const redis = {
+      incrRateLimit: jest.fn().mockResolvedValue(1),
+    };
+
+    const turnCredentialService = {
+      generateEphemeralCredentials: jest.fn().mockReturnValue({ username: 'u', credential: 'c' }),
+    };
+
+    const gateway = {
+      server: { to: jest.fn().mockReturnValue({ emit: jest.fn() }) },
+    };
+
+    const service = new CallSessionService(
+      prisma as any,
+      redis as any,
+      turnCredentialService as any,
+      gateway as any,
+    );
+
+    const actor = { userId: 'owner-1', role: 'OWNER', driverId: null };
+    const dto = { driverId: 'driver-1', deliveryId: 'del-1', type: 'VIDEO' as any };
+
+    // 1. New session
+    const res1 = await service.initiateCallSession(dto, actor);
+    expect(res1.sessionId).toBe('sess-1');
+    expect(res1.driverName).toBe('Budi Driver');
+
+    // 2. Reused pending session
+    const res2 = await service.initiateCallSession(dto, actor);
+    expect(res2.sessionId).toBe('sess-pending-1');
+    expect(res2.driverName).toBe('Budi Driver');
+  });
+
 });

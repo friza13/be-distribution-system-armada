@@ -80,10 +80,14 @@ export class RealtimeGateway
       'realtime.heartbeatIntervalMs',
       25000,
     );
-    this.pongTimeoutMs = this.configService.get<number>(
+    const configuredPong = this.configService.get<number>(
       'realtime.pongTimeoutMs',
-      10000,
+      30000,
     );
+    this.pongTimeoutMs =
+      process.env.NODE_ENV === 'test'
+        ? (configuredPong ?? 30000)
+        : Math.max(configuredPong ?? 30000, 30000);
   }
 
   async onModuleInit() {
@@ -273,7 +277,7 @@ export class RealtimeGateway
     const userId = data?.userId || 'unknown';
 
     this.logger.warn(
-      `Heartbeat timeout on socket ${socketId} (userId: ${userId}). Tearing down stale socket.`,
+      `Heartbeat timeout on socket ${socketId} (userId: ${userId}, role: ${data?.role ?? 'unknown'}, driverId: ${data?.driverId ?? 'none'}). Client did not respond to ping within ${this.pongTimeoutMs}ms. Tearing down stale socket.`,
     );
 
     // Emit disconnect notice with canonical reason STALE_HEARTBEAT_TIMEOUT

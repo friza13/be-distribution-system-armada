@@ -46,6 +46,20 @@ export class CallSessionService {
       });
     }
 
+    const driver = await this.prisma.driver.findUnique({
+      where: { id: dto.driverId },
+      include: { user: true },
+    });
+
+    if (!driver) {
+      throw new NotFoundException({
+        code: 'DRIVER_NOT_FOUND',
+        message: `Driver with ID ${dto.driverId} not found`,
+      });
+    }
+
+    const driverName = driver?.displayName || driver?.user?.username || 'Driver Armada';
+
     // How long an invite keeps ringing before it is auto-expired
     const pendingTimeoutMs = 45000;
 
@@ -94,6 +108,7 @@ export class CallSessionService {
           type: refreshed.type,
           ownerId: refreshed.ownerId,
           driverId: refreshed.driverId,
+          driverName,
           deliveryId: refreshed.deliveryId,
           status: refreshed.status,
           createdAt: refreshed.createdAt,
@@ -136,18 +151,6 @@ export class CallSessionService {
           message: 'Call driver must be assigned to the requested delivery',
         });
       }
-    }
-
-    const driver = await this.prisma.driver.findUnique({
-      where: { id: dto.driverId },
-      include: { user: true },
-    });
-
-    if (!driver) {
-      throw new NotFoundException({
-        code: 'DRIVER_NOT_FOUND',
-        message: `Driver with ID ${dto.driverId} not found`,
-      });
     }
 
     // A different call type must not be answered by an invite that is still
@@ -204,6 +207,7 @@ export class CallSessionService {
       type: session.type,
       ownerId: session.ownerId,
       driverId: session.driverId,
+      driverName,
       deliveryId: session.deliveryId,
       status: session.status,
       createdAt: session.createdAt,
