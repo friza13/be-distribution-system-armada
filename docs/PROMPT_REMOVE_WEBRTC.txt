@@ -1,0 +1,35 @@
+TUGAS PEMBERSIHAN TOTAL: HAPUS FITUR VIDEO CALL & PTT CALL DARI BACKEND
+
+Latar Belakang:
+Fitur panggilan real-time WebRTC (Video Call dan PTT Walkie-Talkie) dihentikan dan dihapus dari backend agar arsitektur sistem ramping, bersih, dan bebas dari dependensi yang tidak terpakai. Fitur E2EE Chat teks TETAP dipertahankan.
+
+Ikuti panduan di docs/PLAN_REMOVE_WEBRTC_CALLS.md secara teliti:
+
+1. Hapus seluruh folder `src/modules/communication/`.
+2. Pada `src/app.module.ts`:
+   - Hapus import dan pendaftaran `CommunicationModule`.
+3. Pada `src/modules/realtime/realtime.module.ts`:
+   - Hapus import dan dependensi `CommunicationModule`.
+4. Pada `src/modules/realtime/gateways/realtime.gateway.ts`:
+   - Hapus injeksi `CallSessionService`.
+   - Hapus semua handler message:
+     - `@SubscribeMessage('webrtc.call.respond')`
+     - `@SubscribeMessage('webrtc.signal.offer')`
+     - `@SubscribeMessage('webrtc.signal.answer')`
+     - `@SubscribeMessage('webrtc.signal.ice_candidate')`
+     - `@SubscribeMessage('webrtc.call.hangup')`
+   - Hapus helper `assertWebrtcSignalAccess`.
+   - Hapus import DTO WebRTC (`WebrtcSignalBaseWsDto`, dll).
+5. Pada `src/modules/realtime/services/ws-room-authorizer.service.ts`:
+   - Hapus `case 'session':` pada switch category dan hapus method `authorizeRealtimeSessionRoom`.
+6. Pada `src/config/configuration.ts` & `src/config/env.validation.ts`:
+   - Hapus variabel `TURN_SECRET`, `TURN_SERVER_URL`, `CALL_INVITE_RATE_LIMIT`.
+7. Bersihkan berkas test yang murni menguji WebRTC Call:
+   - Hapus `test/communication/webrtc-session.e2e-spec.ts`
+   - Hapus `test/communication/ws-webrtc-signaling.e2e-spec.ts`
+   - Hapus `test/realtime/webrtc-replay-defense.e2e-spec.ts`
+   - Hapus blok test CallSession pada `test/security/logic-code-fixes.spec.ts` dan `test/communication/comm-security.e2e-spec.ts`.
+
+Verifikasi:
+- Jalankan `npx tsc --noEmit` dan `npm run build` hingga sukses 100%.
+- Jalankan `npm test` dan pastikan seluruh test suite yang tersisa berstatus PASS.

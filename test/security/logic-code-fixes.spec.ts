@@ -3,7 +3,6 @@ import * as jwt from 'jsonwebtoken';
 import { AuthService } from '../../src/modules/auth/auth.service';
 import { JwtStrategy } from '../../src/modules/auth/strategies/jwt.strategy';
 import { SessionService } from '../../src/modules/sessions/session.service';
-import { CallSessionService } from '../../src/modules/communication/services/call-session.service';
 import { DeliveryStopsService } from '../../src/modules/deliveries/services/delivery-stops.service';
 import { DeliveriesService } from '../../src/modules/deliveries/services/deliveries.service';
 import { PodService } from '../../src/modules/pod/services/pod.service';
@@ -114,26 +113,6 @@ describe('approved security and logic fixes', () => {
       data: expect.objectContaining({ isRevoked: true }),
     });
     expect(tx.session.create).not.toHaveBeenCalled();
-  });
-
-  it('requires call participants for REST response and active participant sessions for signaling', async () => {
-    const prisma = {
-      realtimeSession: {
-        findUnique: jest.fn()
-          .mockResolvedValueOnce({ id: 'call-1', ownerId: 'owner-1', driverId: 'driver-1', status: 'PENDING', expiresAt: new Date(Date.now() + 60_000) })
-          .mockResolvedValueOnce({ id: 'call-1', ownerId: 'owner-1', driverId: 'driver-1', status: 'ENDED', expiresAt: new Date(Date.now() + 60_000) }),
-      },
-    };
-    const service = new CallSessionService(
-      prisma as any,
-      {} as any,
-      {} as any,
-    );
-
-    await expect(
-      service.respondToCallSession('call-1', 'ACCEPT', { userId: 'other-user', role: 'OWNER' }),
-    ).rejects.toBeInstanceOf(ForbiddenException);
-    expect((service as any).authorizeSignal).toBeDefined();
   });
 
   it('rejects all stop and POD mutations for a cancelled delivery', async () => {
@@ -363,28 +342,6 @@ describe('approved security and logic fixes', () => {
     expect(tx.proofOfDelivery.create).toHaveBeenCalledTimes(1);
   });
 
-  it('extends the WebRTC session lifetime when an invite is accepted', async () => {
-    const pendingExpiresAt = new Date(Date.now() + 30_000);
-    const prisma = {
-      realtimeSession: {
-        findUnique: jest.fn()
-          .mockResolvedValueOnce({ id: 'call-1', ownerId: 'owner-1', driverId: 'driver-1', status: 'PENDING', expiresAt: pendingExpiresAt })
-          .mockResolvedValueOnce({ id: 'call-1', ownerId: 'owner-1', driverId: 'driver-1', status: 'ACTIVE', expiresAt: new Date(Date.now() + 3_600_000) }),
-        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
-      },
-      auditLog: { create: jest.fn() },
-    };
-    const service = new CallSessionService(prisma as any, {} as any, {} as any);
-
-    await service.respondToCallSession('call-1', 'ACCEPT', {
-      userId: 'driver-user', role: 'DRIVER', driverId: 'driver-1',
-    });
-
-    const update = prisma.realtimeSession.updateMany.mock.calls[0][0];
-    expect(update.data.expiresAt).toBeInstanceOf(Date);
-    expect(update.data.expiresAt.getTime()).toBeGreaterThan(pendingExpiresAt.getTime());
-  });
-
   it('rejects incomplete, duplicate, and non-contiguous route stop sets', async () => {
     const delivery = {
       id: 'delivery-1',
@@ -424,46 +381,6 @@ describe('approved security and logic fixes', () => {
     expect(prisma.$transaction).not.toHaveBeenCalled();
   });
 
-
-  it('does not relay WebRTC signaling from a socket that has not joined the call room', async () => {
-    const server = { to: jest.fn().mockReturnValue({ emit: jest.fn() }) };
-    const callSessionService = { authorizeSignal: jest.fn() };
-    const gateway = new RealtimeGateway(
-      { validateSocket: jest.fn().mockResolvedValue(undefined) } as any,
-      {} as any,
-      {} as any,
-      {} as any,
-      { get: jest.fn((key: string, fallback: number) => fallback) } as any,
-      {} as any,
-      {} as any,
-      callSessionService as any,
-    );
-    gateway.server = server as any;
-    const client = {
-      emit: jest.fn(),
-      rooms: new Set(['socket-1']),
-      data: {
-        userId: 'owner-1',
-        role: 'OWNER',
-        driverId: null,
-        deviceId: 'device-1',
-        joinedRooms: new Set<string>(),
-      },
-    } as any;
-
-    await gateway.handleWebrtcSignalOffer(client, {
-      sessionId: 'call-1',
-      sdp: 'offer',
-      nonce: '00000000-0000-4000-8000-000000000001',
-      seq: 1,
-      timestamp: Date.now(),
-    });
-
-    expect(callSessionService.authorizeSignal).not.toHaveBeenCalled();
-    expect(client.emit).toHaveBeenCalledWith('call_error', expect.objectContaining({ code: 'SIGNALING_FAILED' }));
-    expect(server.to).not.toHaveBeenCalled();
-  });
-
   it('disconnects and rejects sensitive WebSocket operations after session revocation', async () => {
     const server = { to: jest.fn().mockReturnValue({ emit: jest.fn() }) };
     const client = {
@@ -471,36 +388,27 @@ describe('approved security and logic fixes', () => {
       connected: true,
       emit: jest.fn(),
       disconnect: jest.fn(),
-      rooms: new Set(['socket-1', 'session:call-1']),
+      rooms: new Set(['socket-1']),
       data: {
         userId: 'owner-1', role: 'OWNER', driverId: null, deviceId: 'device-1', sessionId: 'session-1',
-        joinedRooms: new Set(['session:call-1']),
+        joinedRooms: new Set(),
       },
     } as any;
     const connectionManager = { removeSocket: jest.fn() };
-    const callSessionService = { authorizeSignal: jest.fn() };
     const gateway = new RealtimeGateway(
       { validateSocket: jest.fn().mockRejectedValue(new Error('SESSION_REVOKED')) } as any,
       connectionManager as any,
       {} as any,
       {} as any,
       { get: jest.fn((key: string, fallback: number) => fallback) } as any,
-      {} as any, {} as any, callSessionService as any,
+      {} as any, {} as any,
     );
     gateway.server = server as any;
 
-    await gateway.handleWebrtcSignalOffer(client, {
-      sessionId: 'call-1',
-      sdp: 'offer',
-      nonce: '00000000-0000-4000-8000-000000000001',
-      seq: 1,
-      timestamp: Date.now(),
-    });
+    await gateway.handleJoinRoom(client, { room: 'delivery:123' });
 
     expect(client.disconnect).toHaveBeenCalledWith(true);
     expect(connectionManager.removeSocket).toHaveBeenCalledWith('socket-1');
-    expect(callSessionService.authorizeSignal).not.toHaveBeenCalled();
-    expect(server.to).not.toHaveBeenCalled();
   });
 
   it('disconnects every socket registered for a revoked session and device', () => {
@@ -683,71 +591,6 @@ describe('approved security and logic fixes', () => {
     expect(events.indexOf('claim')).toBeLessThan(events.indexOf('route'));
   });
 
-  it('rejects an expired WebRTC response and conditionally times out pending sessions', async () => {
-    const expiredSession = {
-      id: 'call-1',
-      ownerId: 'owner-1',
-      driverId: 'driver-1',
-      status: 'PENDING',
-      expiresAt: new Date(Date.now() - 1),
-    };
-    const prisma = {
-      realtimeSession: {
-        findUnique: jest.fn().mockResolvedValue(expiredSession),
-        updateMany: jest.fn().mockResolvedValue({ count: 0 }),
-      },
-    };
-    const service = new CallSessionService(prisma as any, {} as any, {} as any);
-
-    await expect(service.respondToCallSession('call-1', 'ACCEPT', {
-      userId: 'driver-user',
-      role: 'DRIVER',
-      driverId: 'driver-1',
-    })).rejects.toMatchObject({ response: { code: 'CALL_SESSION_EXPIRED' } });
-
-    await (service as any).handlePendingTimeout('call-1');
-    expect(prisma.realtimeSession.updateMany).toHaveBeenCalledWith(expect.objectContaining({
-      where: expect.objectContaining({ status: 'PENDING', expiresAt: expect.any(Object) }),
-    }));
-  });
-
-  it('authorizes signaling from actual Socket.IO room membership', async () => {
-    const server = { to: jest.fn().mockReturnValue({ emit: jest.fn() }) };
-    const callSessionService = { authorizeSignal: jest.fn().mockResolvedValue({}) };
-    const gateway = new RealtimeGateway(
-      { validateSocket: jest.fn().mockResolvedValue(undefined) } as any, {} as any, {} as any, {} as any,
-      { get: jest.fn((key: string, fallback: number) => fallback) } as any,
-      {} as any, {} as any, callSessionService as any,
-    );
-    gateway.server = server as any;
-    const client = {
-      emit: jest.fn(),
-      rooms: new Set(['socket-1', 'session:call-1']),
-      data: {
-        userId: 'owner-1', role: 'OWNER', driverId: null, deviceId: 'device-1',
-        joinedRooms: new Set<string>(),
-      },
-    } as any;
-
-    const redis = {
-      setNxEx: jest.fn().mockResolvedValue(true),
-      verifyAndSetSequence: jest.fn().mockResolvedValue(true),
-    };
-    (gateway as any).redis = redis;
-
-    await gateway.handleWebrtcSignalOffer(client, {
-      sessionId: 'call-1',
-      sdp: 'offer',
-      nonce: '00000000-0000-4000-8000-000000000001',
-      seq: 1,
-      timestamp: Date.now(),
-    });
-
-    expect(callSessionService.authorizeSignal).toHaveBeenCalled();
-    expect(server.to).toHaveBeenCalledWith('session:call-1');
-  });
-
-
   it('rejects a revoked session even when Redis reports no revocation key', async () => {
     const prisma = {
       session: {
@@ -845,106 +688,4 @@ describe('approved security and logic fixes', () => {
     expect(results.filter((result) => result.idempotent)).toHaveLength(1);
     expect(results.map((result) => result.version)).toEqual([1, 1]);
   });
-
-  it('allows either accept or timeout to claim a pending WebRTC session, never both', async () => {
-    let status = 'PENDING';
-    const responseSession = {
-      id: 'call-1', ownerId: 'owner-1', driverId: 'driver-1', status: 'PENDING',
-      expiresAt: new Date(Date.now() + 60_000),
-    };
-    const timeoutSession = { ...responseSession, expiresAt: new Date(Date.now() - 1) };
-    const findUnique = jest.fn()
-      .mockResolvedValueOnce(responseSession)
-      .mockResolvedValueOnce(timeoutSession)
-      .mockImplementation(async () => ({ ...responseSession, status, expiresAt: status === 'TIMEOUT' ? timeoutSession.expiresAt : responseSession.expiresAt }));
-    const updateMany = jest.fn().mockImplementation(async ({ where, data }: any) => {
-      if (status !== 'PENDING') return { count: 0 };
-      status = data.status;
-      return { count: 1 };
-    });
-    const prisma = {
-      realtimeSession: { findUnique, updateMany },
-      auditLog: { create: jest.fn() },
-    };
-    const service = new CallSessionService(prisma as any, {} as any, {} as any);
-
-    const results = await Promise.allSettled([
-      service.respondToCallSession('call-1', 'ACCEPT', { userId: 'driver-user', role: 'DRIVER', driverId: 'driver-1' }),
-      (service as any).handlePendingTimeout('call-1'),
-    ]);
-
-    expect(status).toBe('ACTIVE');
-    expect(updateMany).toHaveBeenCalledTimes(2);
-    expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(2);
-  });
-
-  it('returns driverName in initiateCallSession for both new sessions and pending reuse', async () => {
-    const driver = {
-      id: 'driver-1',
-      displayName: 'Budi Driver',
-      user: { username: 'budi_user' },
-    };
-    const createdSession = {
-      id: 'sess-1',
-      type: 'VIDEO',
-      ownerId: 'owner-1',
-      driverId: 'driver-1',
-      deliveryId: 'del-1',
-      status: 'PENDING',
-      createdAt: new Date(),
-      expiresAt: new Date(Date.now() + 45000),
-    };
-    const refreshedSession = {
-      ...createdSession,
-      id: 'sess-pending-1',
-      expiresAt: new Date(Date.now() + 45000),
-    };
-
-    const prisma = {
-      driver: { findUnique: jest.fn().mockResolvedValue(driver) },
-      delivery: { findUnique: jest.fn().mockResolvedValue({ id: 'del-1', createdBy: 'owner-1', driverId: 'driver-1' }) },
-      realtimeSession: {
-        findFirst: jest.fn()
-          .mockResolvedValueOnce(null)
-          .mockResolvedValueOnce(createdSession),
-        create: jest.fn().mockResolvedValue(createdSession),
-        update: jest.fn().mockResolvedValue(refreshedSession),
-        updateMany: jest.fn().mockResolvedValue({ count: 0 }),
-      },
-      auditLog: { create: jest.fn() },
-    };
-
-    const redis = {
-      incrRateLimit: jest.fn().mockResolvedValue(1),
-    };
-
-    const turnCredentialService = {
-      generateEphemeralCredentials: jest.fn().mockReturnValue({ username: 'u', credential: 'c' }),
-    };
-
-    const gateway = {
-      server: { to: jest.fn().mockReturnValue({ emit: jest.fn() }) },
-    };
-
-    const service = new CallSessionService(
-      prisma as any,
-      redis as any,
-      turnCredentialService as any,
-      gateway as any,
-    );
-
-    const actor = { userId: 'owner-1', role: 'OWNER', driverId: null };
-    const dto = { driverId: 'driver-1', deliveryId: 'del-1', type: 'VIDEO' as any };
-
-    // 1. New session
-    const res1 = await service.initiateCallSession(dto, actor);
-    expect(res1.sessionId).toBe('sess-1');
-    expect(res1.driverName).toBe('Budi Driver');
-
-    // 2. Reused pending session
-    const res2 = await service.initiateCallSession(dto, actor);
-    expect(res2.sessionId).toBe('sess-pending-1');
-    expect(res2.driverName).toBe('Budi Driver');
-  });
-
 });

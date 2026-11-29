@@ -19,6 +19,5 @@ export const envValidationSchema = Joi.object({
   WS_HEARTBEAT_INTERVAL_MS: Joi.number().default(25000),
   WS_PONG_TIMEOUT_MS: Joi.number().default(30000),
   BACKUP_ENCRYPTION_KEY: Joi.string().min(32).optional(),
-  TURN_SECRET: Joi.string().min(32).optional(),
   FCM_SERVER_KEY: Joi.string().optional(),
 });

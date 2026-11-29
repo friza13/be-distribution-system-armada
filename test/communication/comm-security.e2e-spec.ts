@@ -131,7 +131,6 @@ describe('Communication Security, Abuse Throttling & IDOR Defense (E2E)', () => 
 
   beforeEach(async () => {
     await redis.resetRateLimit(`throttle:chat:send:${ownerUser.id}`);
-    await redis.resetRateLimit(`throttle:call:invite:${ownerUser.id}`);
   });
 
   it('should enforce 10 messages/sec rate limit for chat send', async () => {
@@ -161,35 +160,10 @@ describe('Communication Security, Abuse Throttling & IDOR Defense (E2E)', () => 
     expect(res.body.error.code).toBe('RATE_LIMIT_EXCEEDED');
   });
 
-  it('should enforce 3 call invites/min rate limit for voice call initiation', async () => {
-    const payload = {
-      driverId: driverEntityA.id,
-      type: 'VOICE_PTT',
-    };
-
-    // Initiate 3 calls
-    for (let i = 0; i < 3; i++) {
-      await request(app.getHttpServer())
-        .post('/v1/voice-sessions')
-        .set('Authorization', `Bearer ${ownerToken}`)
-        .send(payload)
-        .expect(HttpStatus.CREATED);
-    }
-
-    // 4th call attempt within 1min should be rejected with 429 Too Many Requests
-    const res = await request(app.getHttpServer())
-      .post('/v1/voice-sessions')
-      .set('Authorization', `Bearer ${ownerToken}`)
-      .send(payload)
-      .expect(HttpStatus.TOO_MANY_REQUESTS);
-
-    expect(res.body.error.code).toBe('RATE_LIMIT_EXCEEDED');
-  });
-
-  it('should verify audit logs contain zero TURN secrets or plaintext private communication content', async () => {
+  it('should verify audit logs contain zero plaintext private communication content', async () => {
     const logs = await prisma.auditLog.findMany({
       where: {
-        action: { in: ['VOICE_SESSION_STARTED', 'VIDEO_REQUESTED', 'CONVERSATION_CREATED'] },
+        action: { in: ['CONVERSATION_CREATED'] },
       },
       take: 10,
     });
@@ -197,7 +171,6 @@ describe('Communication Security, Abuse Throttling & IDOR Defense (E2E)', () => 
     expect(logs.length).toBeGreaterThan(0);
     logs.forEach((log) => {
       const logString = JSON.stringify(log);
-      expect(logString).not.toContain('test_turn_secret');
       expect(logString).not.toContain('EncryptedBlobTest');
     });
   });
