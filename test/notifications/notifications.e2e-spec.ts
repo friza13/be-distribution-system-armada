@@ -61,10 +61,13 @@ describe('Operational Notification Engine & Push Token Registration (E2E)', () =
       create: { code: 'DRIVER', name: 'Driver' },
     });
 
+    let phoneSeq = 0;
+    const uniqueSuffix = () => `${Date.now().toString().slice(-5)}${++phoneSeq % 10}${Math.floor(100 + Math.random() * 900)}`;
+
     ownerUser = await prisma.user.create({
       data: {
-        username: `nft_own_${Date.now()}`,
-        phone: `+62818${Date.now().toString().slice(-8)}`,
+        username: `nft_own_${Date.now()}_${Math.floor(Math.random() * 10000)}`,
+        phone: `+62818${uniqueSuffix()}`,
         passwordHash: await hashPassword('Password123!'),
         roleId: ownerRole.id,
         status: 'ACTIVE',
@@ -84,8 +87,8 @@ describe('Operational Notification Engine & Push Token Registration (E2E)', () =
 
     driverUserA = await prisma.user.create({
       data: {
-        username: `nft_drv_a_${Date.now()}`,
-        phone: `+62821${Date.now().toString().slice(-8)}`,
+        username: `nft_drv_a_${Date.now()}_${Math.floor(Math.random() * 10000)}`,
+        phone: `+62821${uniqueSuffix()}`,
         passwordHash: await hashPassword('Password123!'),
         roleId: driverRole.id,
         status: 'ACTIVE',
@@ -105,8 +108,8 @@ describe('Operational Notification Engine & Push Token Registration (E2E)', () =
 
     driverUserB = await prisma.user.create({
       data: {
-        username: `nft_drv_b_${Date.now()}`,
-        phone: `+62822${Date.now().toString().slice(-8)}`,
+        username: `nft_drv_b_${Date.now()}_${Math.floor(Math.random() * 10000)}`,
+        phone: `+62822${uniqueSuffix()}`,
         passwordHash: await hashPassword('Password123!'),
         roleId: driverRole.id,
         status: 'ACTIVE',

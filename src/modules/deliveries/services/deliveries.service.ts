@@ -164,6 +164,10 @@ export class DeliveriesService {
         `;
       }
 
+      const afterJson: Record<string, string> = {};
+      if (dto.customerName) afterJson.customerName = dto.customerName;
+      if (dto.notes) afterJson.notes = dto.notes;
+
       await tx.auditLog.create({
         data: {
           actorUserId: creatorUserId,
@@ -171,6 +175,7 @@ export class DeliveriesService {
           entityType: 'DELIVERY',
           entityId: delivery.id,
           result: 'SUCCESS',
+          ...(Object.keys(afterJson).length > 0 ? { afterJson } : {}),
         },
       });
 
@@ -214,7 +219,11 @@ export class DeliveriesService {
         entityType: 'DELIVERY',
         entityId: deliveryId,
         result: 'SUCCESS',
-        afterJson: { driverId: dto.driverId, vehicleId: dto.vehicleId },
+        afterJson: {
+          driverId: dto.driverId,
+          vehicleId: dto.vehicleId,
+          ...(dto.notes ? { notes: dto.notes } : {}),
+        },
       },
     });
 
@@ -402,6 +411,44 @@ export class DeliveriesService {
     });
 
     this.broadcastStatusChanged(deliveryId, 'CANCELLED', actor);
+
+    return updated;
+  }
+
+  async failDelivery(deliveryId: string, dto: CancelDeliveryDto, actor: DeliveryActor) {
+    await this.getDeliveryById(deliveryId, actor);
+
+    const updated = await this.prisma.$transaction(async (tx: any) => {
+      const claimed = await tx.delivery.updateMany({
+        where: {
+          id: deliveryId,
+          status: { notIn: TERMINAL_DELIVERY_STATUSES },
+        },
+        data: { status: 'FAILED', completedAt: new Date() },
+      });
+
+      if (claimed.count !== 1) {
+        throw new ConflictException({
+          code: 'TERMINAL_STATE_CANNOT_BE_FAILED',
+          message: 'Delivery is already in a terminal state and cannot be marked as failed',
+        });
+      }
+
+      const result = await tx.delivery.findUnique({ where: { id: deliveryId } });
+      await tx.auditLog.create({
+        data: {
+          actorUserId: actor.userId,
+          action: 'DELIVERY_FAILED',
+          entityType: 'DELIVERY',
+          entityId: deliveryId,
+          result: 'SUCCESS',
+          afterJson: { reason: dto.reason },
+        },
+      });
+      return result;
+    });
+
+    this.broadcastStatusChanged(deliveryId, 'FAILED', actor);
 
     return updated;
   }

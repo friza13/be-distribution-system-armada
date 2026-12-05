@@ -63,12 +63,16 @@ export class EmergenciesController {
   }
 
   @Patch('emergencies/:id/status')
-  @Roles('ADMIN', 'SUPER_ADMIN', 'OWNER')
+  @Roles('ADMIN', 'SUPER_ADMIN', 'OWNER', 'DRIVER')
   async updateEmergencyStatus(
     @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
     @Body() dto: UpdateEmergencyStatusDto,
     @CurrentUser() user: any,
   ) {
-    return this.emergenciesService.updateEmergencyStatus(id, dto, user.id);
+    return this.emergenciesService.updateEmergencyStatus(id, dto, {
+      userId: user.id,
+      role: user.role,
+      driverId: user.driverId || null,
+    });
   }
 }

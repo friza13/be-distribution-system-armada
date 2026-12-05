@@ -77,6 +77,16 @@ export class CreateDeliveryStopDto {
   @Min(10)
   @Max(5000)
   geofenceRadiusM?: number = 100;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  contactPerson?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(30)
+  contactPhone?: string;
 }
 
 export class CreateDeliveryDto {
@@ -84,6 +94,16 @@ export class CreateDeliveryDto {
   @IsString()
   @MaxLength(50)
   deliveryCode: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  customerName?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  notes?: string;
 
   @IsOptional()
   @IsISO8601({}, { message: 'Planned start time must be a valid ISO-8601 timestamp' })

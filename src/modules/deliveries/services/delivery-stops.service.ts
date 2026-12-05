@@ -158,7 +158,10 @@ export class DeliveryStopsService {
         stopId: stop.id,
         eventType: 'STOP_FAILED',
         actorUserId,
-        metadataJson: { reason: dto.reason || 'Stop execution failed' },
+        metadataJson: {
+          reason: dto.reason || 'Stop execution failed',
+          notes: dto.notes || null,
+        },
       },
     });
 

@@ -3,11 +3,18 @@ import {
   NotFoundException,
   ForbiddenException,
   BadRequestException,
+  ConflictException,
   Logger,
 } from '@nestjs/common';
+import { VehicleStatus, VehicleType } from '@prisma/client';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { TrackingCacheService } from '../tracking/services/tracking-cache.service';
 import { LocationHistoryQueryDto } from './dto/location-history-query.dto';
+import {
+  CreateVehicleDto,
+  UpdateVehicleDto,
+  AssignVehicleDto,
+} from './dto/vehicle.dto';
 
 export interface FleetDriverLocationItem {
   driverId: string;
@@ -258,6 +265,329 @@ export class FleetService {
         offset,
         total: totalCount,
       },
+    };
+  }
+
+  async listVehicles() {
+    const vehicles = await this.prisma.vehicle.findMany({
+      include: {
+        assignments: {
+          where: { status: 'ACTIVE' },
+          include: {
+            driver: {
+              select: {
+                id: true,
+                displayName: true,
+                employeeCode: true,
+                phone: true,
+              },
+            },
+          },
+          take: 1,
+        },
+      },
+      orderBy: { plateNumber: 'asc' },
+    });
+
+    return {
+      vehicles: vehicles.map((v) => this.formatVehicle(v)),
+    };
+  }
+
+  async createVehicle(dto: CreateVehicleDto) {
+    const existing = await this.prisma.vehicle.findUnique({
+      where: { plateNumber: dto.plateNumber },
+    });
+
+    if (existing) {
+      throw new ConflictException({
+        code: 'DUPLICATE_PLATE_NUMBER',
+        message: `Vehicle with plate number ${dto.plateNumber} already exists`,
+      });
+    }
+
+    const vehicleType = this.mapVehicleType(dto.vehicleType);
+    const status = this.mapVehicleStatusInput(dto.status);
+
+    const created = await this.prisma.$transaction(async (tx: any) => {
+      const vehicle = await tx.vehicle.create({
+        data: {
+          plateNumber: dto.plateNumber,
+          vehicleType,
+          capacityWeightKg: dto.capacityWeightKg,
+          capacityVolumeM3: dto.capacityVolumeM3 ?? null,
+          status,
+          notes: dto.notes ?? null,
+        },
+      });
+
+      if (dto.assignedDriverId) {
+        await this.syncVehicleDriverAssignment(tx, vehicle.id, status, dto.assignedDriverId);
+      }
+
+      return tx.vehicle.findUnique({
+        where: { id: vehicle.id },
+        include: this.vehicleInclude(),
+      });
+    });
+
+    return this.formatVehicle(created);
+  }
+
+  async updateVehicle(id: string, dto: UpdateVehicleDto) {
+    const updated = await this.prisma.$transaction(async (tx: any) => {
+      const existing = await tx.vehicle.findUnique({
+        where: { id },
+      });
+
+      if (!existing) {
+        throw new NotFoundException({
+          code: 'VEHICLE_NOT_FOUND',
+          message: `Vehicle with ID ${id} not found`,
+        });
+      }
+
+      if (dto.plateNumber && dto.plateNumber !== existing.plateNumber) {
+        const duplicate = await tx.vehicle.findUnique({
+          where: { plateNumber: dto.plateNumber },
+        });
+        if (duplicate) {
+          throw new ConflictException({
+            code: 'DUPLICATE_PLATE_NUMBER',
+            message: `Vehicle with plate number ${dto.plateNumber} already exists`,
+          });
+        }
+      }
+
+      const data: any = {};
+      if (dto.plateNumber !== undefined) data.plateNumber = dto.plateNumber;
+      if (dto.vehicleType !== undefined) data.vehicleType = this.mapVehicleType(dto.vehicleType);
+      if (dto.capacityWeightKg !== undefined) data.capacityWeightKg = dto.capacityWeightKg;
+      if (dto.capacityVolumeM3 !== undefined) data.capacityVolumeM3 = dto.capacityVolumeM3;
+      if (dto.status !== undefined) data.status = this.mapVehicleStatusInput(dto.status);
+      if (dto.notes !== undefined) data.notes = dto.notes;
+
+      await tx.vehicle.update({
+        where: { id },
+        data,
+      });
+
+      if (data.status === 'INACTIVE') {
+        await this.revokeVehicleActiveAssignments(tx, id);
+      } else if (dto.assignedDriverId !== undefined) {
+        await this.syncVehicleDriverAssignment(tx, id, data.status ?? existing.status, dto.assignedDriverId);
+      }
+
+      return tx.vehicle.findUnique({
+        where: { id },
+        include: this.vehicleInclude(),
+      });
+    });
+
+    return this.formatVehicle(updated);
+  }
+
+  async assignVehicle(id: string, dto: AssignVehicleDto) {
+    const updated = await this.prisma.$transaction(async (tx: any) => {
+      const vehicle = await tx.vehicle.findUnique({ where: { id } });
+      if (!vehicle) {
+        throw new NotFoundException({
+          code: 'VEHICLE_NOT_FOUND',
+          message: `Vehicle with ID ${id} not found`,
+        });
+      }
+
+      await this.syncVehicleDriverAssignment(tx, id, vehicle.status, dto.driverId ?? null);
+
+      return tx.vehicle.findUnique({
+        where: { id },
+        include: this.vehicleInclude(),
+      });
+    });
+
+    return this.formatVehicle(updated);
+  }
+
+  private async syncVehicleDriverAssignment(
+    tx: any,
+    vehicleId: string,
+    vehicleStatus: VehicleStatus,
+    driverId: string | null,
+  ) {
+    if (driverId) {
+      if (vehicleStatus === 'INACTIVE') {
+        throw new ConflictException({
+          code: 'VEHICLE_INACTIVE',
+          message: 'Cannot assign a decommissioned vehicle',
+        });
+      }
+
+      const driver = await tx.driver.findUnique({ where: { id: driverId } });
+      if (!driver) {
+        throw new NotFoundException({
+          code: 'DRIVER_NOT_FOUND',
+          message: 'Driver not found',
+        });
+      }
+
+      await this.revokeVehicleActiveAssignments(tx, vehicleId);
+      await this.revokeDriverActiveAssignments(tx, driverId);
+
+      await tx.vehicleAssignment.create({
+        data: {
+          driverId,
+          vehicleId,
+          status: 'ACTIVE',
+        },
+      });
+
+      await tx.driver.update({
+        where: { id: driverId },
+        data: { activeVehicleId: vehicleId },
+      });
+    } else {
+      await this.revokeVehicleActiveAssignments(tx, vehicleId);
+    }
+  }
+
+  async deleteVehicle(id: string) {
+    const updated = await this.prisma.$transaction(async (tx: any) => {
+      const vehicle = await tx.vehicle.findUnique({ where: { id } });
+      if (!vehicle) {
+        throw new NotFoundException({
+          code: 'VEHICLE_NOT_FOUND',
+          message: `Vehicle with ID ${id} not found`,
+        });
+      }
+
+      await this.revokeVehicleActiveAssignments(tx, id);
+
+      return tx.vehicle.update({
+        where: { id },
+        data: { status: 'INACTIVE' },
+        include: this.vehicleInclude(),
+      });
+    });
+
+    return this.formatVehicle(updated);
+  }
+
+  private vehicleInclude() {
+    return {
+      assignments: {
+        where: { status: 'ACTIVE' as const },
+        include: {
+          driver: {
+            select: {
+              id: true,
+              displayName: true,
+              employeeCode: true,
+              phone: true,
+            },
+          },
+        },
+        take: 1,
+      },
+    };
+  }
+
+  private async revokeVehicleActiveAssignments(tx: any, vehicleId: string) {
+    const activeAssignments = await tx.vehicleAssignment.findMany({
+      where: { vehicleId, status: 'ACTIVE' },
+      select: { id: true, driverId: true },
+    });
+
+    if (activeAssignments.length === 0) {
+      return;
+    }
+
+    await tx.vehicleAssignment.updateMany({
+      where: { id: { in: activeAssignments.map((a: any) => a.id) }, status: 'ACTIVE' },
+      data: { status: 'REVOKED', endedAt: new Date() },
+    });
+
+    await tx.driver.updateMany({
+      where: {
+        id: { in: activeAssignments.map((a: any) => a.driverId) },
+        activeVehicleId: vehicleId,
+      },
+      data: { activeVehicleId: null },
+    });
+  }
+
+  private async revokeDriverActiveAssignments(tx: any, driverId: string) {
+    const activeAssignments = await tx.vehicleAssignment.findMany({
+      where: { driverId, status: 'ACTIVE' },
+      select: { id: true },
+    });
+
+    if (activeAssignments.length === 0) {
+      return;
+    }
+
+    await tx.vehicleAssignment.updateMany({
+      where: { id: { in: activeAssignments.map((a: any) => a.id) }, status: 'ACTIVE' },
+      data: { status: 'REVOKED', endedAt: new Date() },
+    });
+  }
+
+  private mapVehicleType(type: string): VehicleType {
+    switch (type) {
+      case 'MOTOR':
+        return 'MOTORCYCLE';
+      case 'PICKUP':
+      case 'BOX_CDE':
+        return 'TRUCK_SMALL';
+      case 'WINGBOX_CDD':
+        return 'TRUCK_LARGE';
+      default:
+        return type as VehicleType;
+    }
+  }
+
+  private mapVehicleStatusInput(status?: string): VehicleStatus {
+    switch (status) {
+      case 'MAINTENANCE':
+        return 'MAINTENANCE';
+      case 'DECOMMISSIONED':
+      case 'INACTIVE':
+        return 'INACTIVE';
+      case 'AVAILABLE':
+      case 'IN_USE':
+      case 'ACTIVE':
+      default:
+        return 'ACTIVE';
+    }
+  }
+
+  private formatVehicle(vehicle: any) {
+    const activeAssignment = vehicle.assignments?.[0] || null;
+    let status: 'AVAILABLE' | 'IN_USE' | 'MAINTENANCE' | 'DECOMMISSIONED';
+
+    if (vehicle.status === 'INACTIVE') {
+      status = 'DECOMMISSIONED';
+    } else if (vehicle.status === 'MAINTENANCE') {
+      status = 'MAINTENANCE';
+    } else if (activeAssignment) {
+      status = 'IN_USE';
+    } else {
+      status = 'AVAILABLE';
+    }
+
+    return {
+      id: vehicle.id,
+      plateNumber: vehicle.plateNumber,
+      vehicleType: vehicle.vehicleType,
+      capacityWeightKg: Number(vehicle.capacityWeightKg),
+      capacityVolumeM3:
+        vehicle.capacityVolumeM3 !== null && vehicle.capacityVolumeM3 !== undefined
+          ? Number(vehicle.capacityVolumeM3)
+          : null,
+      status,
+      rawStatus: vehicle.status,
+      assignedDriverId: activeAssignment?.driverId || null,
+      assignedDriver: activeAssignment?.driver || null,
+      notes: vehicle.notes || null,
     };
   }
 }

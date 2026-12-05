@@ -7,6 +7,9 @@ import {
   Body,
   UseGuards,
   Req,
+  HttpCode,
+  HttpStatus,
+  ParseUUIDPipe,
 } from '@nestjs/common';
 import { AuthGuard } from '@nestjs/passport';
 import { UsersService } from './users.service';
@@ -17,11 +20,26 @@ import { RequirePermissions } from '../../common/decorators/permissions.decorato
 import { UpdateRoleDto } from './dto/update-role.dto';
 import { UpdateStatusDto } from './dto/update-status.dto';
 import { ResetPasswordDto } from './dto/reset-password.dto';
+import { CreateUserDto } from './dto/create-user.dto';
 
 @Controller('users')
 @UseGuards(AuthGuard('jwt'), RolesGuard, PermissionsGuard)
 export class UsersController {
   constructor(private readonly usersService: UsersService) {}
+
+  @Get()
+  @Roles('SUPER_ADMIN', 'ADMIN')
+  @RequirePermissions('user:manage')
+  async listUsers() {
+    return this.usersService.listUsers();
+  }
+
+  @Post()
+  @Roles('SUPER_ADMIN', 'ADMIN')
+  @RequirePermissions('user:manage')
+  async createUser(@Body() dto: CreateUserDto, @Req() req: any) {
+    return this.usersService.createUser(dto, req.user.id);
+  }
 
   @Get('me')
   async getMe(@Req() req: any) {
@@ -71,5 +89,16 @@ export class UsersController {
       dto.newPassword,
       req.user.id,
     );
+  }
+
+  @Post(':id/revoke-sessions')
+  @Roles('SUPER_ADMIN', 'ADMIN')
+  @RequirePermissions('user:manage')
+  @HttpCode(HttpStatus.OK)
+  async revokeSessions(
+    @Param('id', new ParseUUIDPipe()) targetUserId: string,
+    @Req() req: any,
+  ) {
+    return this.usersService.revokeUserSessions(targetUserId, req.user.id);
   }
 }

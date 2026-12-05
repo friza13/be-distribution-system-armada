@@ -64,11 +64,13 @@ describe('Redis Telemetry Cache & Realtime Live Map Streaming (E2E)', () => {
       create: { code: 'OWNER', name: 'Owner' },
     });
 
+    const uniqueSuffix = () => `${Date.now().toString().slice(-6)}${Math.floor(10 + Math.random() * 89)}`;
+
     // Owner Setup
     ownerUser = await prisma.user.create({
       data: {
-        username: `ws_stream_own_${Date.now()}`,
-        phone: `+62818${Date.now().toString().slice(-8)}`,
+        username: `ws_stream_own_${Date.now()}_${Math.floor(Math.random() * 10000)}`,
+        phone: `+62818${uniqueSuffix()}`,
         passwordHash: await hashPassword('Password123!'),
         roleId: ownerRole.id,
         status: 'ACTIVE',
@@ -89,8 +91,8 @@ describe('Redis Telemetry Cache & Realtime Live Map Streaming (E2E)', () => {
     // Driver A Setup
     driverUserA = await prisma.user.create({
       data: {
-        username: `ws_stream_drv_${Date.now()}`,
-        phone: `+62821${Date.now().toString().slice(-8)}`,
+        username: `ws_stream_drv_${Date.now()}_${Math.floor(Math.random() * 10000)}`,
+        phone: `+62821${uniqueSuffix()}`,
         passwordHash: await hashPassword('Password123!'),
         roleId: driverRole.id,
         status: 'ACTIVE',

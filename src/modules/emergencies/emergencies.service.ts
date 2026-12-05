@@ -140,7 +140,7 @@ export class EmergenciesService {
   async updateEmergencyStatus(
     id: string,
     dto: UpdateEmergencyStatusDto,
-    actorUserId: string,
+    actor: { userId: string; role: string; driverId?: string | null },
   ) {
     const emergency = await this.prisma.emergency.findUnique({
       where: { id },
@@ -149,6 +149,21 @@ export class EmergenciesService {
 
     if (!emergency) {
       throw new NotFoundException({ code: 'EMERGENCY_NOT_FOUND', message: 'Emergency not found' });
+    }
+
+    if (actor.role === 'DRIVER') {
+      if (!actor.driverId || emergency.driverId !== actor.driverId) {
+        throw new ForbiddenException({
+          code: 'RESOURCE_FORBIDDEN',
+          message: 'You are not authorized to update this emergency',
+        });
+      }
+      if (dto.status !== 'RESOLVED' && dto.status !== 'FALSE_ALARM') {
+        throw new ForbiddenException({
+          code: 'RESOURCE_FORBIDDEN',
+          message: 'Drivers can only resolve or mark their own emergency as false alarm',
+        });
+      }
     }
 
     if (emergency.status === 'RESOLVED' || emergency.status === 'FALSE_ALARM') {
@@ -164,7 +179,7 @@ export class EmergenciesService {
         where: { id },
         data: {
           status: dto.status,
-          ...(isTerminal ? { resolvedAt: new Date(), resolvedBy: actorUserId } : {}),
+          ...(isTerminal ? { resolvedAt: new Date(), resolvedBy: actor.userId } : {}),
         },
       });
 
@@ -186,11 +201,12 @@ export class EmergenciesService {
 
       await tx.auditLog.create({
         data: {
-          actorUserId,
+          actorUserId: actor.userId,
           action: `EMERGENCY_${dto.status}`,
           entityType: 'EMERGENCY',
           entityId: id,
           result: 'SUCCESS',
+          afterJson: { note: dto.note || null },
         },
       });
 

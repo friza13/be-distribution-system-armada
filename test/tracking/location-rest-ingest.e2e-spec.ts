@@ -64,11 +64,14 @@ describe('REST Telemetry Ingestion API (E2E)', () => {
       create: { code: 'OWNER', name: 'Owner' },
     });
 
+    let phoneSeq = 0;
+    const uniqueSuffix = () => `${Date.now().toString().slice(-5)}${++phoneSeq % 10}${Math.floor(100 + Math.random() * 900)}`;
+
     // 1. Owner Setup
     ownerUser = await prisma.user.create({
       data: {
-        username: `tr_own_${Date.now()}`,
-        phone: `+62818${Date.now().toString().slice(-8)}`,
+        username: `tr_own_${Date.now()}_${Math.floor(Math.random() * 10000)}`,
+        phone: `+62818${uniqueSuffix()}`,
         passwordHash: await hashPassword('Password123!'),
         roleId: ownerRole.id,
         status: 'ACTIVE',
@@ -90,15 +93,15 @@ describe('REST Telemetry Ingestion API (E2E)', () => {
     // 2. Driver A Setup
     driverUserA = await prisma.user.create({
       data: {
-        username: `tr_drv_a_${Date.now()}`,
-        phone: `+62821${Date.now().toString().slice(-8)}`,
+        username: `tr_drv_a_${Date.now()}_${Math.floor(Math.random() * 10000)}`,
+        phone: `+62821${uniqueSuffix()}`,
         passwordHash: await hashPassword('Password123!'),
         roleId: driverRole.id,
         status: 'ACTIVE',
       },
     });
     driverEntityA = await prisma.driver.create({
-      data: { userId: driverUserA.id, employeeCode: `DRV-A-${Date.now()}`, displayName: 'Driver A', phone: driverUserA.phone },
+      data: { userId: driverUserA.id, employeeCode: `DRV-A-${Date.now()}-${Math.floor(Math.random() * 10000)}`, displayName: 'Driver A', phone: driverUserA.phone },
     });
     driverDeviceA = await prisma.device.create({
       data: { userId: driverUserA.id, deviceIdentifier: `drva-${Date.now()}`, platform: 'ANDROID', appVersion: '1.0.0' },
@@ -115,8 +118,8 @@ describe('REST Telemetry Ingestion API (E2E)', () => {
     // 3. Driver B Setup
     driverUserB = await prisma.user.create({
       data: {
-        username: `tr_drv_b_${Date.now()}`,
-        phone: `+62822${Date.now().toString().slice(-8)}`,
+        username: `tr_drv_b_${Date.now()}_${Math.floor(Math.random() * 10000)}`,
+        phone: `+62822${uniqueSuffix()}`,
         passwordHash: await hashPassword('Password123!'),
         roleId: driverRole.id,
         status: 'ACTIVE',

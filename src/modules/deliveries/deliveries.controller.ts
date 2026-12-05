@@ -120,4 +120,15 @@ export class DeliveriesController {
   ) {
     return this.deliveriesService.cancelDelivery(id, dto, this.extractActor(user));
   }
+
+  @Post(':id/fail')
+  @Roles('ADMIN', 'SUPER_ADMIN', 'OWNER')
+  @HttpCode(HttpStatus.OK)
+  async failDelivery(
+    @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
+    @Body() dto: CancelDeliveryDto,
+    @CurrentUser() user: any,
+  ) {
+    return this.deliveriesService.failDelivery(id, dto, this.extractActor(user));
+  }
 }

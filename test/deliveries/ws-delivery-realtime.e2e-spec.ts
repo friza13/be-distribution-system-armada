@@ -63,10 +63,13 @@ describe('Realtime Status Propagation via WebSocket (E2E)', () => {
       create: { code: 'DRIVER', name: 'Driver' },
     });
 
+    let phoneSeq = 0;
+    const uniqueSuffix = () => `${Date.now().toString().slice(-5)}${++phoneSeq % 10}${Math.floor(100 + Math.random() * 900)}`;
+
     ownerUser = await prisma.user.create({
       data: {
-        username: `ws_del_own_${Date.now()}`,
-        phone: `+62818${Date.now().toString().slice(-8)}`,
+        username: `ws_del_own_${Date.now()}_${Math.floor(Math.random() * 10000)}`,
+        phone: `+62818${uniqueSuffix()}`,
         passwordHash: await hashPassword('Password123!'),
         roleId: ownerRole.id,
         status: 'ACTIVE',
@@ -89,8 +92,8 @@ describe('Realtime Status Propagation via WebSocket (E2E)', () => {
 
     driverUserA = await prisma.user.create({
       data: {
-        username: `ws_del_drv_${Date.now()}`,
-        phone: `+62821${Date.now().toString().slice(-8)}`,
+        username: `ws_del_drv_${Date.now()}_${Math.floor(Math.random() * 10000)}`,
+        phone: `+62821${uniqueSuffix()}`,
         passwordHash: await hashPassword('Password123!'),
         roleId: driverRole.id,
         status: 'ACTIVE',

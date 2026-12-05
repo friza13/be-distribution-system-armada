@@ -1,0 +1,40 @@
+Baca docs/PLAN_CONTRACT_AND_UI_FIXES.md dan kerjakan seluruh perbaikannya di repository /home/priz/Documents/be-distribution-system-armada:
+
+1. `src/modules/deliveries/dto/create-delivery.dto.ts`:
+   - Pada `CreateDeliveryDto`, tambahkan `@IsOptional() @IsString() @MaxLength(120) customerName?: string;` dan `@IsOptional() @IsString() @MaxLength(500) notes?: string;`.
+   - Pada `CreateDeliveryStopDto`, tambahkan `@IsOptional() @IsString() @MaxLength(100) contactPerson?: string;` dan `@IsOptional() @IsString() @MaxLength(30) contactPhone?: string;`.
+   - Di `DeliveriesService.createDelivery`, simpan `customerName` dan `notes` (jika ada) ke `AuditLog.afterJson` tanpa mengubah skema Prisma.
+2. `src/modules/deliveries/dto/assign-delivery.dto.ts`:
+   - Tambahkan `@IsOptional() @IsString() @MaxLength(500) notes?: string;`.
+   - Di `DeliveriesService.assignDelivery`, sertakan `notes` di `AuditLog.afterJson` jika ada.
+3. `src/modules/deliveries/dto/stop-status.dto.ts` & `src/modules/deliveries/services/delivery-stops.service.ts`:
+   - Pada `FailStopDto`, tambahkan `@IsOptional() @IsString() @MaxLength(500) notes?: string;`.
+   - Di `DeliveryStopsService.failStop`, simpan `notes: dto.notes || null` di `DeliveryEvent.metadataJson`.
+4. `src/modules/deliveries/deliveries.controller.ts` & `src/modules/deliveries/services/deliveries.service.ts`:
+   - Tambahkan endpoint `@Post(':id/fail')` (`@Roles('ADMIN', 'SUPER_ADMIN', 'OWNER')`, `@HttpCode(HttpStatus.OK)`) menerima `CancelDeliveryDto`.
+   - Implementasikan `failDelivery(deliveryId, dto, actor)` di `DeliveriesService`: verifikasi akses via `getDeliveryById`, klaim atomik `status: { notIn: TERMINAL_DELIVERY_STATUSES }` menjadi `'FAILED'`, catat `AuditLog` (`DELIVERY_FAILED`), dan broadcast `delivery.status_changed`.
+5. `src/modules/emergencies/dto/update-emergency-status.dto.ts`, `emergencies.controller.ts`, `emergencies.service.ts`:
+   - Tambahkan `@IsOptional() @IsString() @MaxLength(500) note?: string;` pada `UpdateEmergencyStatusDto`.
+   - Pada `PATCH /v1/emergencies/:id/status`, ubah `@Roles('ADMIN', 'SUPER_ADMIN', 'OWNER', 'DRIVER')`.
+   - Di `EmergenciesService.updateEmergencyStatus`, terima parameter `actor: { userId: string; role: string; driverId?: string | null }`. Jika `actor.role === 'DRIVER'`, wajib cek `emergency.driverId === actor.driverId` (jika tidak cocok lempar `ForbiddenException` `RESOURCE_FORBIDDEN`) dan hanya izinkan `dto.status === 'RESOLVED' || dto.status === 'FALSE_ALARM'` (jika `'ACKNOWLEDGED'` lempar `ForbiddenException`). Simpan `note: dto.note || null` di `AuditLog.afterJson`.
+6. `src/modules/users/`:
+   - Buat `src/modules/users/dto/create-user.dto.ts` dengan field: `username` (string 3..50), `email` (optional email), `phone` (optional string E.164 `/^\+?[1-9]\d{1,14}$/`), `password` (string min 8), `role` (`ADMIN | OWNER | DRIVER`), `initialStatus` (optional `ACTIVE | PENDING_ACTIVATION`).
+   - Di `UsersController` & `UsersService`:
+     * `GET /v1/users` (`@Roles('SUPER_ADMIN', 'ADMIN')`, `@RequirePermissions('user:manage')`): kembalikan `{ users: [...] }` berisi `id, username, email, phone, role, status, createdBy, createdAt, lastLoginAt, driver`.
+     * `POST /v1/users` (`@Roles('SUPER_ADMIN', 'ADMIN')`, `@RequirePermissions('user:manage')`): buat user baru dengan `hashPassword`, `createdBy: actorUserId`, `phone` unik (jika kosong buat `+62800${Date.now().toString().slice(-8)}${Math.floor(Math.random()*90+10)}`), jika `role === 'DRIVER'` buat juga record `Driver` (`employeeCode` unik, `displayName: dto.username`, `phone`, `operationalStatus: 'AVAILABLE'`), dan catat `AuditLog` (`USER_CREATED`).
+     * `POST /v1/users/:id/revoke-sessions` (`@Roles('SUPER_ADMIN', 'ADMIN')`, `@RequirePermissions('user:manage')`): cabut semua `Session` aktif user di DB, tulis `revoked:user:${targetUserId}` di Redis (TTL 900), publish `USER_REVOKED` ke `security:revocation`, dan catat `AuditLog` (`SESSION_REVOKED`).
+7. `src/modules/fleet/`:
+   - Buat DTO `src/modules/fleet/dto/vehicle.dto.ts` (`CreateVehicleDto`, `UpdateVehicleDto`, `AssignVehicleDto`).
+   - Di `FleetController` & `FleetService`, tambahkan:
+     * `GET /v1/vehicles` (`@Roles('ADMIN', 'SUPER_ADMIN', 'OWNER')`): kembalikan `{ vehicles: [...] }` dengan `id, plateNumber, vehicleType, capacityWeightKg, capacityVolumeM3, status` (petakan `INACTIVE` -> `DECOMMISSIONED`, `ACTIVE` dengan assignment aktif -> `IN_USE`, `ACTIVE` tanpa assignment -> `AVAILABLE`, `MAINTENANCE` -> `MAINTENANCE`), `rawStatus`, `assignedDriverId`, `assignedDriver`, `notes`.
+     * `POST /v1/vehicles` (`@Roles('ADMIN', 'SUPER_ADMIN')`): petakan alias `vehicleType` (`MOTOR`->`MOTORCYCLE`, `PICKUP`/`BOX_CDE`->`TRUCK_SMALL`, `WINGBOX_CDD`->`TRUCK_LARGE`, `VAN`->`VAN`) dan `status` (`AVAILABLE`/`IN_USE`/`ACTIVE`->`ACTIVE`, `MAINTENANCE`->`MAINTENANCE`, `DECOMMISSIONED`/`INACTIVE`->`INACTIVE`). Jika `assignedDriverId` diisi, buat `VehicleAssignment` `ACTIVE` dan update `driver.activeVehicleId`.
+     * `PATCH /v1/vehicles/:id` (`@Roles('ADMIN', 'SUPER_ADMIN')`): update data kendaraan dengan pemetaan alias yang sama.
+     * `POST /v1/vehicles/:id/assign` (`@Roles('ADMIN', 'SUPER_ADMIN')`): jika `driverId` diisi, nonaktifkan assignment lama (`REVOKED`) dan buat `VehicleAssignment` `ACTIVE` baru + update `driver.activeVehicleId`; jika `driverId` kosong/null, lepas assignment aktif.
+     * `DELETE /v1/vehicles/:id` (`@Roles('ADMIN', 'SUPER_ADMIN')`): ubah status kendaraan ke `INACTIVE` dan cabut assignment aktif.
+8. `test/deliveries/ws-delivery-realtime.e2e-spec.ts`:
+   - Pastikan `ownerUser` dan `driverUserA` memakai nomor telepon unik (mis. pakai counter/random suffix selain `Date.now()`) agar tidak pernah bentrok `Unique constraint failed on phone`.
+9. Tambahkan unit test untuk fitur baru di `test/`, lalu jalankan:
+   - `npm run build`
+   - `npm test`
+   - `JWT_SECRET_OR_KEY="test_secret_with_minimum_32_characters_length_here" npm run test:e2e`
+   Pastikan seluruh build, unit test, dan E2E test lulus 100%. Jangan jalankan `pm2` atau ubah `.env`.

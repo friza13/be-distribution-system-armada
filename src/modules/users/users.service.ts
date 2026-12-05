@@ -2,12 +2,15 @@ import {
   Injectable,
   NotFoundException,
   BadRequestException,
+  ConflictException,
   Logger,
 } from '@nestjs/common';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { RedisService } from '../../common/redis/redis.service';
 import { hashPassword } from '../../common/utils/password.util';
 import { AccountStatus } from '@prisma/client';
+import { CreateUserDto } from './dto/create-user.dto';
+import { v4 as uuidv4 } from 'uuid';
 
 @Injectable()
 export class UsersService {
@@ -17,6 +20,121 @@ export class UsersService {
     private readonly prisma: PrismaService,
     private readonly redis: RedisService,
   ) {}
+
+  async listUsers() {
+    const users = await this.prisma.user.findMany({
+      include: {
+        role: true,
+        driver: true,
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+
+    return {
+      users: users.map((user) => ({
+        id: user.id,
+        username: user.username,
+        email: user.email,
+        phone: user.phone,
+        role: user.role.code,
+        status: user.status,
+        createdBy: user.createdBy,
+        createdAt: user.createdAt,
+        lastLoginAt: user.lastLoginAt,
+        driver: user.driver || null,
+      })),
+    };
+  }
+
+  async createUser(dto: CreateUserDto, actorUserId: string) {
+    const phone =
+      dto.phone ||
+      `+62800${Date.now().toString().slice(-8)}${Math.floor(Math.random() * 90 + 10)}`;
+
+    const existing = await this.prisma.user.findFirst({
+      where: {
+        OR: [
+          { username: dto.username },
+          { phone },
+          ...(dto.email ? [{ email: dto.email }] : []),
+        ],
+      },
+    });
+
+    if (existing) {
+      throw new ConflictException({
+        code: 'USER_ALREADY_EXISTS',
+        message: 'User with this username, email, or phone already exists',
+      });
+    }
+
+    const role = await this.prisma.role.findUnique({
+      where: { code: dto.role },
+    });
+
+    if (!role) {
+      throw new BadRequestException(`Role ${dto.role} does not exist`);
+    }
+
+    const passwordHash = await hashPassword(dto.password);
+    const status: AccountStatus = dto.initialStatus || 'ACTIVE';
+
+    return this.prisma.$transaction(async (tx: any) => {
+      const user = await tx.user.create({
+        data: {
+          username: dto.username,
+          email: dto.email || null,
+          phone,
+          passwordHash,
+          roleId: role.id,
+          status,
+          createdBy: actorUserId,
+        },
+        include: { role: true },
+      });
+
+      let driver = null;
+      if (dto.role === 'DRIVER') {
+        driver = await tx.driver.create({
+          data: {
+            userId: user.id,
+            employeeCode: `DRV-${uuidv4().slice(0, 8).toUpperCase()}`,
+            displayName: dto.username,
+            phone,
+            operationalStatus: 'AVAILABLE',
+          },
+        });
+      }
+
+      await tx.auditLog.create({
+        data: {
+          actorUserId,
+          action: 'USER_CREATED',
+          entityType: 'USER',
+          entityId: user.id,
+          result: 'SUCCESS',
+          afterJson: {
+            username: user.username,
+            role: user.role.code,
+            status: user.status,
+          },
+        },
+      });
+
+      return {
+        id: user.id,
+        username: user.username,
+        email: user.email,
+        phone: user.phone,
+        role: user.role.code,
+        status: user.status,
+        createdBy: user.createdBy,
+        createdAt: user.createdAt,
+        lastLoginAt: user.lastLoginAt,
+        driver,
+      };
+    });
+  }
 
   async getUserById(userId: string) {
     const user = await this.prisma.user.findUnique({
@@ -218,5 +336,49 @@ export class UsersService {
     );
 
     return { reset: true, userId: targetUserId };
+  }
+
+  async revokeUserSessions(targetUserId: string, actorUserId: string) {
+    const user = await this.prisma.user.findUnique({
+      where: { id: targetUserId },
+    });
+
+    if (!user) {
+      throw new NotFoundException('User not found');
+    }
+
+    const revoked = await this.prisma.session.updateMany({
+      where: { userId: targetUserId, isRevoked: false },
+      data: { isRevoked: true },
+    });
+
+    await this.redis.setRevocation(`revoked:user:${targetUserId}`, 900);
+
+    await this.redis.publish(
+      'security:revocation',
+      JSON.stringify({
+        type: 'USER_REVOKED',
+        userId: targetUserId,
+        reason: 'ADMIN_SESSION_REVOKED',
+        timestamp: new Date().toISOString(),
+      }),
+    );
+
+    await this.prisma.auditLog.create({
+      data: {
+        actorUserId,
+        action: 'SESSION_REVOKED',
+        entityType: 'USER',
+        entityId: targetUserId,
+        result: 'SUCCESS',
+        afterJson: { revokedCount: revoked.count },
+      },
+    });
+
+    return {
+      revoked: true,
+      userId: targetUserId,
+      revokedCount: revoked.count,
+    };
   }
 }
