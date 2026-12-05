@@ -102,11 +102,7 @@ export class EmergenciesService {
       },
     });
 
-    if (!emergency) {
-      throw new NotFoundException({ code: 'NO_ACTIVE_EMERGENCY', message: 'No active emergency found' });
-    }
-
-    return emergency;
+    return emergency || null;
   }
 
   async listEmergencies(actor: { userId: string; role: string; organizationId?: string | null }) {

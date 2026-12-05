@@ -72,6 +72,24 @@ export class DeliveryStopsService {
 
     const updated = await this.updateStopIfOperational(stopId, 'PENDING', { status: 'EN_ROUTE' });
 
+    if (this.prisma.driver?.updateMany) {
+      await this.prisma.driver.updateMany({
+        where: {
+          id: actorDriverId,
+          operationalStatus: 'AVAILABLE',
+        },
+        data: { operationalStatus: 'ON_DELIVERY' },
+      });
+    } else if (this.prisma.driver?.findUnique && this.prisma.driver?.update) {
+      const driver = await this.prisma.driver.findUnique({ where: { id: actorDriverId } });
+      if (driver && driver.operationalStatus === 'AVAILABLE') {
+        await this.prisma.driver.update({
+          where: { id: actorDriverId },
+          data: { operationalStatus: 'ON_DELIVERY' },
+        });
+      }
+    }
+
     this.broadcastStopStatusChanged(stop.deliveryId, stopId, 'EN_ROUTE', {
       userId: actorUserId,
       role: 'DRIVER',

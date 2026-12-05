@@ -29,6 +29,7 @@ export class DeliveriesController {
       userId: user.id,
       role: user.role,
       driverId: user.driverId || null,
+      organizationId: user.organizationId || null,
     };
   }
 

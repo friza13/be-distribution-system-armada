@@ -23,6 +23,8 @@ export interface FleetDriverLocationItem {
   operationalStatus: string;
   activeVehicleId: string | null;
   plateNumber: string | null;
+  vehicleCapacityKg: number | null;
+  capacityWeightKg: number | null;
   currentDeliveryId: string | null;
   location: {
     latitude: number;
@@ -92,8 +94,18 @@ export class FleetService {
     const driverItems: FleetDriverLocationItem[] = [];
 
     for (const drv of activeDrivers) {
-      const activeAssignment = drv.assignments[0];
-      const activeDelivery = drv.deliveries[0];
+      const activeAssignment = drv.assignments?.[0];
+      const activeDelivery = drv.deliveries?.[0];
+      let vehicle: any = activeAssignment?.vehicle || null;
+      if (!vehicle && drv.activeVehicleId && this.prisma.vehicle?.findUnique) {
+        vehicle = await this.prisma.vehicle.findUnique({
+          where: { id: drv.activeVehicleId },
+        });
+      }
+      const capacityWeightKg =
+        vehicle?.capacityWeightKg !== null && vehicle?.capacityWeightKg !== undefined
+          ? Number(vehicle.capacityWeightKg)
+          : null;
 
       // Redis-first query
       let locData = await this.trackingCacheService.getLatestLocation(drv.id);
@@ -130,7 +142,9 @@ export class FleetService {
         employeeCode: drv.employeeCode,
         operationalStatus: drv.operationalStatus,
         activeVehicleId: drv.activeVehicleId || activeAssignment?.vehicleId || null,
-        plateNumber: activeAssignment?.vehicle?.plateNumber || null,
+        plateNumber: vehicle?.plateNumber || null,
+        vehicleCapacityKg: capacityWeightKg,
+        capacityWeightKg,
         currentDeliveryId: activeDelivery?.id || locData?.deliveryId || null,
         location: locData
           ? {

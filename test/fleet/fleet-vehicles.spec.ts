@@ -344,5 +344,58 @@ describe('Fleet Vehicle Management', () => {
       expect(res.status).toBe('DECOMMISSIONED');
       expect(res.rawStatus).toBe('INACTIVE');
     });
+
+    it('includes vehicleCapacityKg and capacityWeightKg in getAllActiveDriverLocations', async () => {
+      const prisma = {
+        driver: {
+          findMany: jest.fn().mockResolvedValue([
+            {
+              id: 'drv-1',
+              displayName: 'Driver 1',
+              employeeCode: 'EMP-1',
+              operationalStatus: 'AVAILABLE',
+              activeVehicleId: 'veh-1',
+              assignments: [
+                {
+                  vehicleId: 'veh-1',
+                  vehicle: {
+                    id: 'veh-1',
+                    plateNumber: 'B 1111 AA',
+                    capacityWeightKg: '2500.00',
+                  },
+                },
+              ],
+              deliveries: [],
+            },
+            {
+              id: 'drv-2',
+              displayName: 'Driver 2',
+              employeeCode: 'EMP-2',
+              operationalStatus: 'AVAILABLE',
+              activeVehicleId: null,
+              assignments: [],
+              deliveries: [],
+            },
+          ]),
+        },
+        $queryRaw: jest.fn().mockResolvedValue([]),
+      };
+      const trackingCache = { getLatestLocation: jest.fn().mockResolvedValue(null) };
+      const service = new FleetService(prisma as any, trackingCache as any);
+
+      const res = await service.getAllActiveDriverLocations('owner-1', 'OWNER', null);
+      expect(res.drivers[0]).toMatchObject({
+        driverId: 'drv-1',
+        plateNumber: 'B 1111 AA',
+        vehicleCapacityKg: 2500,
+        capacityWeightKg: 2500,
+      });
+      expect(res.drivers[1]).toMatchObject({
+        driverId: 'drv-2',
+        plateNumber: null,
+        vehicleCapacityKg: null,
+        capacityWeightKg: null,
+      });
+    });
   });
 });

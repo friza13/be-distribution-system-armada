@@ -222,6 +222,8 @@ export class PodService {
         receiverName: p.receiverName,
         photoFileId: p.photoFileId || null,
         signatureFileId: p.signatureFileId || null,
+        photoUrl: p.photoFileId ? `/v1/files/${p.photoFileId}/download` : null,
+        signatureUrl: p.signatureFileId ? `/v1/files/${p.signatureFileId}/download` : null,
         notes: p.notes || null,
         completedAt: p.completedAt,
       })),

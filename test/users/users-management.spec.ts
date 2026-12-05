@@ -3,6 +3,8 @@ import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
 import { CreateUserDto } from '../../src/modules/users/dto/create-user.dto';
 import { UsersService } from '../../src/modules/users/users.service';
+import { AuthService } from '../../src/modules/auth/auth.service';
+import { hashPassword } from '../../src/common/utils/password.util';
 
 describe('Users Management', () => {
   describe('CreateUserDto validation', () => {
@@ -179,6 +181,247 @@ describe('Users Management', () => {
       await expect(service.revokeUserSessions('missing', 'admin-1')).rejects.toBeInstanceOf(
         NotFoundException,
       );
+    });
+
+    it('returns driver with plateNumber and vehicle from active assignment or activeVehicleId in getUserById', async () => {
+      const prismaWithAssignment = {
+        user: {
+          findUnique: jest.fn().mockResolvedValue({
+            id: 'u-drv-1',
+            username: 'drv1',
+            email: 'drv1@example.com',
+            phone: '+628111',
+            status: 'ACTIVE',
+            createdAt: new Date('2026-01-01T00:00:00Z'),
+            role: { code: 'DRIVER', rolePermissions: [] },
+            driver: {
+              id: 'drv-1',
+              userId: 'u-drv-1',
+              employeeCode: 'DRV-001',
+              displayName: 'Driver Satu',
+              phone: '+628111',
+              activeVehicleId: 'veh-1',
+              operationalStatus: 'AVAILABLE',
+              assignments: [
+                {
+                  status: 'ACTIVE',
+                  vehicle: {
+                    id: 'veh-1',
+                    plateNumber: 'B 1234 XYZ',
+                    vehicleType: 'VAN',
+                    capacityWeightKg: '1500.00',
+                  },
+                },
+              ],
+            },
+          }),
+        },
+      };
+      const service1 = new UsersService(prismaWithAssignment as any, {} as any);
+      const me1 = await service1.getUserById('u-drv-1');
+      expect(me1.driver).toMatchObject({
+        id: 'drv-1',
+        plateNumber: 'B 1234 XYZ',
+        vehicle: {
+          id: 'veh-1',
+          plateNumber: 'B 1234 XYZ',
+          vehicleType: 'VAN',
+          capacityWeightKg: 1500,
+        },
+      });
+      expect((me1.driver as any).assignments).toBeUndefined();
+
+      const prismaWithFallback = {
+        user: {
+          findUnique: jest.fn().mockResolvedValue({
+            id: 'u-drv-2',
+            username: 'drv2',
+            email: null,
+            phone: '+628222',
+            status: 'ACTIVE',
+            createdAt: new Date('2026-01-01T00:00:00Z'),
+            role: { code: 'DRIVER', rolePermissions: [] },
+            driver: {
+              id: 'drv-2',
+              userId: 'u-drv-2',
+              employeeCode: 'DRV-002',
+              displayName: 'Driver Dua',
+              phone: '+628222',
+              activeVehicleId: 'veh-2',
+              operationalStatus: 'AVAILABLE',
+              assignments: [],
+            },
+          }),
+        },
+        vehicle: {
+          findUnique: jest.fn().mockResolvedValue({
+            id: 'veh-2',
+            plateNumber: 'B 5678 ABC',
+            vehicleType: 'TRUCK_SMALL',
+            capacityWeightKg: '2500.00',
+          }),
+        },
+      };
+      const service2 = new UsersService(prismaWithFallback as any, {} as any);
+      const me2 = await service2.getUserById('u-drv-2');
+      expect(me2.driver).toMatchObject({
+        id: 'drv-2',
+        plateNumber: 'B 5678 ABC',
+        vehicle: {
+          id: 'veh-2',
+          plateNumber: 'B 5678 ABC',
+          vehicleType: 'TRUCK_SMALL',
+          capacityWeightKg: 2500,
+        },
+      });
+    });
+  });
+
+  describe('AuthService.login driver vehicle payload', () => {
+    it('includes full driver object with plateNumber and vehicle in login response user', async () => {
+      const passwordHash = await hashPassword('Password123!');
+      const prisma = {
+        user: {
+          findFirst: jest.fn().mockResolvedValue({
+            id: 'u-drv-1',
+            username: 'drv_login',
+            email: 'drv@example.com',
+            phone: '+62812345',
+            passwordHash,
+            status: 'ACTIVE',
+            role: { code: 'DRIVER' },
+            driver: {
+              id: 'drv-1',
+              userId: 'u-drv-1',
+              employeeCode: 'DRV-01',
+              displayName: 'Driver Login',
+              phone: '+62812345',
+              activeVehicleId: 'veh-1',
+              operationalStatus: 'AVAILABLE',
+              assignments: [
+                {
+                  status: 'ACTIVE',
+                  vehicle: {
+                    id: 'veh-1',
+                    plateNumber: 'B 7777 ARM',
+                    vehicleType: 'TRUCK_LARGE',
+                    capacityWeightKg: '5000.00',
+                  },
+                },
+              ],
+            },
+          }),
+          update: jest.fn(),
+        },
+        auditLog: { create: jest.fn() },
+      };
+      const redis = {
+        incrRateLimit: jest.fn().mockResolvedValue(1),
+        resetRateLimit: jest.fn(),
+      };
+      const jwtService = { sign: jest.fn().mockReturnValue('access-jwt') };
+      const configService = { get: jest.fn((_k: string, fallback: string) => fallback) };
+      const sessionService = {
+        createSession: jest.fn().mockResolvedValue({ sessionId: 'ses-1', rawRefreshToken: 'ref-1' }),
+      };
+
+      const authService = new AuthService(
+        prisma as any,
+        redis as any,
+        jwtService as any,
+        configService as any,
+        sessionService as any,
+      );
+
+      const res = await authService.login(
+        { username: 'drv_login', password: 'Password123!', deviceId: 'dev-1' } as any,
+        '127.0.0.1',
+        'jest',
+      );
+
+      expect(res.user).toMatchObject({
+        id: 'u-drv-1',
+        username: 'drv_login',
+        role: 'DRIVER',
+        driverId: 'drv-1',
+        driver: {
+          id: 'drv-1',
+          plateNumber: 'B 7777 ARM',
+          vehicle: {
+            id: 'veh-1',
+            plateNumber: 'B 7777 ARM',
+            vehicleType: 'TRUCK_LARGE',
+            capacityWeightKg: 5000,
+          },
+        },
+      });
+    });
+
+    it('includes full driver object with plateNumber and vehicle in refresh response user', async () => {
+      const prisma = {
+        user: {
+          findUnique: jest.fn().mockResolvedValue({
+            id: 'u-drv-1',
+            username: 'drv_refresh',
+            email: null,
+            phone: '+62812345',
+            status: 'ACTIVE',
+            role: { code: 'DRIVER' },
+            driver: {
+              id: 'drv-1',
+              userId: 'u-drv-1',
+              employeeCode: 'DRV-01',
+              displayName: 'Driver Refresh',
+              phone: '+62812345',
+              activeVehicleId: 'veh-1',
+              operationalStatus: 'AVAILABLE',
+              assignments: [],
+            },
+          }),
+        },
+        vehicle: {
+          findUnique: jest.fn().mockResolvedValue({
+            id: 'veh-1',
+            plateNumber: 'B 8888 REF',
+            vehicleType: 'VAN',
+            capacityWeightKg: '1200.00',
+          }),
+        },
+      };
+      const jwtService = { sign: jest.fn().mockReturnValue('new-access-jwt') };
+      const configService = { get: jest.fn((_k: string, fallback: string) => fallback) };
+      const sessionService = {
+        rotateSession: jest.fn().mockResolvedValue({
+          userId: 'u-drv-1',
+          deviceId: 'dev-1',
+          sessionId: 'ses-2',
+          rawRefreshToken: 'ref-2',
+        }),
+      };
+
+      const authService = new AuthService(
+        prisma as any,
+        {} as any,
+        jwtService as any,
+        configService as any,
+        sessionService as any,
+      );
+
+      const res = await authService.refresh('ref-1');
+      expect((res as any).user).toMatchObject({
+        id: 'u-drv-1',
+        driverId: 'drv-1',
+        driver: {
+          id: 'drv-1',
+          plateNumber: 'B 8888 REF',
+          vehicle: {
+            id: 'veh-1',
+            plateNumber: 'B 8888 REF',
+            vehicleType: 'VAN',
+            capacityWeightKg: 1200,
+          },
+        },
+      });
     });
   });
 });

@@ -53,17 +53,43 @@ export class DeliveriesService {
       }
     }
 
-    return this.prisma.delivery.findMany({
+    const deliveries = await this.prisma.delivery.findMany({
       where,
       include: {
         driver: true,
         vehicle: true,
         items: true,
-        stops: { orderBy: { sequence: 'asc' } },
+        stops: {
+          orderBy: { sequence: 'asc' },
+          include: { proofOfDelivery: true },
+        },
         routes: { orderBy: { version: 'desc' }, take: 1 },
       },
       orderBy: { createdAt: 'desc' },
     });
+
+    const metaByDeliveryId = new Map<string, any>();
+    if (deliveries.length > 0 && this.prisma.auditLog?.findMany) {
+      const logs =
+        (await this.prisma.auditLog.findMany({
+          where: {
+            entityType: 'DELIVERY',
+            action: 'DELIVERY_CREATED',
+            entityId: { in: deliveries.map((d: any) => d.id) },
+          },
+          orderBy: { createdAt: 'desc' },
+        })) || [];
+
+      for (const log of logs) {
+        if (log?.entityId && !metaByDeliveryId.has(log.entityId)) {
+          metaByDeliveryId.set(log.entityId, log.afterJson || null);
+        }
+      }
+    }
+
+    return deliveries.map((delivery: any) =>
+      this.formatDelivery(delivery, metaByDeliveryId.get(delivery.id) || null),
+    );
   }
 
   async getDeliveryById(id: string, actor: DeliveryActor) {
@@ -73,7 +99,10 @@ export class DeliveriesService {
         driver: true,
         vehicle: true,
         items: true,
-        stops: { orderBy: { sequence: 'asc' } },
+        stops: {
+          orderBy: { sequence: 'asc' },
+          include: { proofOfDelivery: true },
+        },
         routes: { orderBy: { version: 'desc' }, take: 1 },
       },
     });
@@ -103,7 +132,32 @@ export class DeliveriesService {
       }
     }
 
-    return delivery;
+    let createdMeta: any = null;
+    if (this.prisma.auditLog?.findFirst) {
+      const log = await this.prisma.auditLog.findFirst({
+        where: {
+          entityType: 'DELIVERY',
+          action: 'DELIVERY_CREATED',
+          entityId: delivery.id,
+        },
+        orderBy: { createdAt: 'desc' },
+      });
+      createdMeta = log?.afterJson || null;
+    } else if (this.prisma.auditLog?.findMany) {
+      const logs =
+        (await this.prisma.auditLog.findMany({
+          where: {
+            entityType: 'DELIVERY',
+            action: 'DELIVERY_CREATED',
+            entityId: delivery.id,
+          },
+          orderBy: { createdAt: 'desc' },
+          take: 1,
+        })) || [];
+      createdMeta = logs[0]?.afterJson || null;
+    }
+
+    return this.formatDelivery(delivery, createdMeta);
   }
 
   async createDelivery(dto: CreateDeliveryDto, creatorUserId: string) {
@@ -118,6 +172,13 @@ export class DeliveriesService {
       });
     }
 
+    const creator = this.prisma.user?.findUnique
+      ? await this.prisma.user.findUnique({
+          where: { id: creatorUserId },
+          select: { organizationId: true },
+        })
+      : null;
+
     return this.prisma.$transaction(async (tx: any) => {
       const delivery = await tx.delivery.create({
         data: {
@@ -126,6 +187,7 @@ export class DeliveriesService {
           routeMode: 'RECOMMENDED_2OPT',
           plannedStartAt: dto.plannedStartAt ? new Date(dto.plannedStartAt) : null,
           createdBy: creatorUserId,
+          ...(creator?.organizationId ? { organizationId: creator.organizationId } : {}),
         },
       });
 
@@ -302,6 +364,24 @@ export class DeliveriesService {
       },
     });
 
+    if (this.prisma.driver?.updateMany) {
+      await this.prisma.driver.updateMany({
+        where: {
+          id: actorDriverId,
+          operationalStatus: { not: 'EMERGENCY' },
+        },
+        data: { operationalStatus: 'ON_DELIVERY' },
+      });
+    } else if (this.prisma.driver?.findUnique && this.prisma.driver?.update) {
+      const driver = await this.prisma.driver.findUnique({ where: { id: actorDriverId } });
+      if (driver && driver.operationalStatus !== 'EMERGENCY') {
+        await this.prisma.driver.update({
+          where: { id: actorDriverId },
+          data: { operationalStatus: 'ON_DELIVERY' },
+        });
+      }
+    }
+
     await this.prisma.auditLog.create({
       data: {
         actorUserId,
@@ -360,6 +440,7 @@ export class DeliveriesService {
       }
 
       const result = await tx.delivery.findUnique({ where: { id: deliveryId } });
+      await this.syncDriverAvailableIfIdle(tx, result?.driverId || delivery.driverId, deliveryId);
       await tx.auditLog.create({
         data: {
           actorUserId: actor.userId,
@@ -378,7 +459,7 @@ export class DeliveriesService {
   }
 
   async cancelDelivery(deliveryId: string, dto: CancelDeliveryDto, actor: DeliveryActor) {
-    await this.getDeliveryById(deliveryId, actor);
+    const delivery = await this.getDeliveryById(deliveryId, actor);
 
     const updated = await this.prisma.$transaction(async (tx: any) => {
       const claimed = await tx.delivery.updateMany({
@@ -397,6 +478,7 @@ export class DeliveriesService {
       }
 
       const result = await tx.delivery.findUnique({ where: { id: deliveryId } });
+      await this.syncDriverAvailableIfIdle(tx, result?.driverId || delivery.driverId, deliveryId);
       await tx.auditLog.create({
         data: {
           actorUserId: actor.userId,
@@ -416,7 +498,7 @@ export class DeliveriesService {
   }
 
   async failDelivery(deliveryId: string, dto: CancelDeliveryDto, actor: DeliveryActor) {
-    await this.getDeliveryById(deliveryId, actor);
+    const delivery = await this.getDeliveryById(deliveryId, actor);
 
     const updated = await this.prisma.$transaction(async (tx: any) => {
       const claimed = await tx.delivery.updateMany({
@@ -435,6 +517,7 @@ export class DeliveriesService {
       }
 
       const result = await tx.delivery.findUnique({ where: { id: deliveryId } });
+      await this.syncDriverAvailableIfIdle(tx, result?.driverId || delivery.driverId, deliveryId);
       await tx.auditLog.create({
         data: {
           actorUserId: actor.userId,
@@ -502,7 +585,9 @@ export class DeliveriesService {
           return null;
         }
 
-        return tx.delivery.findUnique({ where: { id: deliveryId } });
+        const result = await tx.delivery.findUnique({ where: { id: deliveryId } });
+        await this.syncDriverAvailableIfIdle(tx, result?.driverId, deliveryId);
+        return result;
       });
 
       if (updated) {
@@ -512,6 +597,102 @@ export class DeliveriesService {
       this.logger.warn(`Failed to auto-complete delivery ${deliveryId}: ${err}`);
     }
   }
+
+  private formatDelivery(delivery: any, createdMeta: any = null) {
+    const items = Array.isArray(delivery.items) ? delivery.items : [];
+    const stops = Array.isArray(delivery.stops) ? delivery.stops : [];
+
+    const totalItems = items.reduce(
+      (sum: number, item: any) => sum + Number(item.quantity || 0),
+      0,
+    );
+    const rawWeightKg = items.reduce(
+      (sum: number, item: any) =>
+        sum + Number(item.weightKg || 0) * Number(item.quantity || 1),
+      0,
+    );
+    const totalWeightKg = Number(rawWeightKg.toFixed(4));
+
+    const customerName = createdMeta?.customerName || null;
+    const clientName = customerName || stops[0]?.destinationName || null;
+    const notes = createdMeta?.notes || null;
+
+    const formattedStops = stops.map((stop: any) => {
+      const podRecord = stop.proofOfDelivery;
+      return {
+        ...stop,
+        pod: podRecord
+          ? {
+              podId: podRecord.id,
+              receiverName: podRecord.receiverName,
+              photoFileId: podRecord.photoFileId || null,
+              signatureFileId: podRecord.signatureFileId || null,
+              photoUrl: podRecord.photoFileId
+                ? `/v1/files/${podRecord.photoFileId}/download`
+                : null,
+              signatureUrl: podRecord.signatureFileId
+                ? `/v1/files/${podRecord.signatureFileId}/download`
+                : null,
+              notes: podRecord.notes || null,
+              submittedAt: podRecord.createdAt || podRecord.completedAt || null,
+              completedAt: podRecord.completedAt || null,
+            }
+          : null,
+      };
+    });
+
+    return {
+      ...delivery,
+      totalItems,
+      totalWeightKg,
+      customerName,
+      clientName,
+      notes,
+      stops: formattedStops,
+    };
+  }
+
+  private async syncDriverAvailableIfIdle(
+    tx: any,
+    driverId?: string | null,
+    excludeDeliveryId?: string,
+  ): Promise<void> {
+    if (!driverId || !tx?.delivery?.findFirst) {
+      return;
+    }
+
+    const otherActiveDelivery = await tx.delivery.findFirst({
+      where: {
+        driverId,
+        status: 'EN_ROUTE',
+        ...(excludeDeliveryId ? { id: { not: excludeDeliveryId } } : {}),
+      },
+      select: { id: true },
+    });
+
+    if (otherActiveDelivery) {
+      return;
+    }
+
+    if (tx.driver?.updateMany) {
+      await tx.driver.updateMany({
+        where: {
+          id: driverId,
+          operationalStatus: 'ON_DELIVERY',
+        },
+        data: { operationalStatus: 'AVAILABLE' },
+      });
+    } else if (tx.driver?.findUnique && tx.driver?.update) {
+      const driver = await tx.driver.findUnique({ where: { id: driverId } });
+      if (driver && driver.operationalStatus === 'ON_DELIVERY') {
+        await tx.driver.update({
+          where: { id: driverId },
+          data: { operationalStatus: 'AVAILABLE' },
+        });
+      }
+    }
+  }
+
   private broadcastStatusChanged(deliveryId: string, newStatus: DeliveryStatus, actor: DeliveryActor) {
     if (this.realtimeGateway && this.realtimeGateway.server) {
       const envelope = formatRealtimeEvent(

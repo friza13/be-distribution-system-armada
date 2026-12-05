@@ -76,7 +76,18 @@ export class AuthService {
       where: {
         OR: [{ username: dto.username }, { email: dto.username }, { phone: dto.username }],
       },
-      include: { role: true, driver: true },
+      include: {
+        role: true,
+        driver: {
+          include: {
+            assignments: {
+              where: { status: 'ACTIVE' },
+              include: { vehicle: true },
+              take: 1,
+            },
+          },
+        },
+      },
     });
 
     if (!user) {
@@ -197,6 +208,18 @@ export class AuthService {
       },
     });
 
+    const formattedDriver = await this.formatDriverWithVehicle(user.driver);
+    const userPayload = {
+      id: user.id,
+      username: user.username,
+      email: user.email ?? null,
+      phone: user.phone ?? null,
+      status: user.status,
+      role: user.role.code,
+      driverId: user.driver?.id || null,
+      driver: formattedDriver,
+    };
+
     // Dual Transport Strategy:
     if (dto.clientType === ClientType.WEB && res) {
       res.cookie('dms_refresh_token', sessionResult.rawRefreshToken, {
@@ -210,12 +233,7 @@ export class AuthService {
       return {
         accessToken,
         expiresIn: 900,
-        user: {
-          id: user.id,
-          username: user.username,
-          role: user.role.code,
-          driverId: user.driver?.id || null,
-        },
+        user: userPayload,
       };
     }
 
@@ -224,12 +242,7 @@ export class AuthService {
       accessToken,
       refreshToken: sessionResult.rawRefreshToken,
       expiresIn: 900,
-      user: {
-        id: user.id,
-        username: user.username,
-        role: user.role.code,
-        driverId: user.driver?.id || null,
-      },
+      user: userPayload,
     };
   }
 
@@ -248,7 +261,18 @@ export class AuthService {
     const sessionResult = await this.sessionService.rotateSession(rawRefreshToken);
     const user = await this.prisma.user.findUnique({
       where: { id: sessionResult.userId },
-      include: { role: true, driver: true },
+      include: {
+        role: true,
+        driver: {
+          include: {
+            assignments: {
+              where: { status: 'ACTIVE' },
+              include: { vehicle: true },
+              take: 1,
+            },
+          },
+        },
+      },
     });
 
     if (!user || user.status !== 'ACTIVE') {
@@ -278,6 +302,18 @@ export class AuthService {
       },
     });
 
+    const formattedDriver = await this.formatDriverWithVehicle(user.driver);
+    const userPayload = {
+      id: user.id,
+      username: user.username,
+      email: user.email ?? null,
+      phone: user.phone ?? null,
+      status: user.status,
+      role: user.role.code,
+      driverId: user.driver?.id || null,
+      driver: formattedDriver,
+    };
+
     if (clientType === ClientType.WEB && res) {
       res.cookie('dms_refresh_token', sessionResult.rawRefreshToken, {
         httpOnly: true,
@@ -290,6 +326,7 @@ export class AuthService {
       return {
         accessToken,
         expiresIn: 900,
+        user: userPayload,
       };
     }
 
@@ -297,6 +334,37 @@ export class AuthService {
       accessToken,
       refreshToken: sessionResult.rawRefreshToken,
       expiresIn: 900,
+      user: userPayload,
+    };
+  }
+
+  private async formatDriverWithVehicle(driver: any) {
+    if (!driver) {
+      return null;
+    }
+
+    let vehicle = driver.assignments?.[0]?.vehicle || null;
+    if (!vehicle && driver.activeVehicleId && this.prisma.vehicle?.findUnique) {
+      vehicle = await this.prisma.vehicle.findUnique({
+        where: { id: driver.activeVehicleId },
+      });
+    }
+
+    const { assignments, ...driverFields } = driver;
+    const formattedVehicle = vehicle
+      ? {
+          id: vehicle.id,
+          plateNumber: vehicle.plateNumber,
+          vehicleType: vehicle.vehicleType,
+          capacityWeightKg: Number(vehicle.capacityWeightKg),
+        }
+      : null;
+
+    return {
+      ...driverFields,
+      activeVehicleId: driverFields.activeVehicleId || formattedVehicle?.id || null,
+      plateNumber: formattedVehicle?.plateNumber || null,
+      vehicle: formattedVehicle,
     };
   }
 

@@ -147,13 +147,23 @@ export class UsersService {
             },
           },
         },
-        driver: true,
+        driver: {
+          include: {
+            assignments: {
+              where: { status: 'ACTIVE' },
+              include: { vehicle: true },
+              take: 1,
+            },
+          },
+        },
       },
     });
 
     if (!user) {
       throw new NotFoundException('User not found');
     }
+
+    const driver = await this.formatDriverWithVehicle(user.driver);
 
     return {
       id: user.id,
@@ -163,8 +173,38 @@ export class UsersService {
       status: user.status,
       role: user.role.code,
       permissions: user.role.rolePermissions.map((rp) => rp.permission.code),
-      driver: user.driver || null,
+      driver,
       createdAt: user.createdAt,
+    };
+  }
+
+  private async formatDriverWithVehicle(driver: any) {
+    if (!driver) {
+      return null;
+    }
+
+    let vehicle = driver.assignments?.[0]?.vehicle || null;
+    if (!vehicle && driver.activeVehicleId && this.prisma.vehicle?.findUnique) {
+      vehicle = await this.prisma.vehicle.findUnique({
+        where: { id: driver.activeVehicleId },
+      });
+    }
+
+    const { assignments, ...driverFields } = driver;
+    const formattedVehicle = vehicle
+      ? {
+          id: vehicle.id,
+          plateNumber: vehicle.plateNumber,
+          vehicleType: vehicle.vehicleType,
+          capacityWeightKg: Number(vehicle.capacityWeightKg),
+        }
+      : null;
+
+    return {
+      ...driverFields,
+      activeVehicleId: driverFields.activeVehicleId || formattedVehicle?.id || null,
+      plateNumber: formattedVehicle?.plateNumber || null,
+      vehicle: formattedVehicle,
     };
   }
 

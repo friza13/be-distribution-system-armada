@@ -98,4 +98,15 @@ describe('Emergencies Contract & Driver Self-Resolution', () => {
       ),
     ).rejects.toBeInstanceOf(ForbiddenException);
   });
+
+  it('returns null from getActiveEmergency when driver has no active emergency', async () => {
+    const prisma = {
+      emergency: {
+        findFirst: jest.fn().mockResolvedValue(null),
+      },
+    };
+    const service = new EmergenciesService(prisma as any);
+
+    await expect(service.getActiveEmergency('drv-1')).resolves.toBeNull();
+  });
 });

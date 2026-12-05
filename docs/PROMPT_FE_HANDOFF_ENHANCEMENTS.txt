@@ -1,0 +1,28 @@
+Baca docs/PLAN_FE_HANDOFF_ENHANCEMENTS.md dan kerjakan seluruh implementasi serta pengujiannya di repositori ini.
+
+Aturan ketat:
+1. Jangan mengubah `prisma/schema.prisma` atau membuat migrasi database baru.
+2. Pastikan seluruh perubahan tetap kompatibel dengan unit test dan E2E test yang sudah ada (termasuk `test/security/logic-code-fixes.spec.ts`, `test/deliveries/deliveries-contract.spec.ts`, `test/full-core-mvp-journey.e2e-spec.ts`, `test/emergencies/emergencies.e2e-spec.ts`, dan `test/tracking/fleet-monitoring.e2e-spec.ts`). Perhatikan bahwa unit test yang mem-mock `prisma` mungkin tidak menyediakan `prisma.auditLog.findMany` atau `prisma.vehicle.findUnique` atau `prisma.delivery.findFirst` — selalu gunakan optional chaining / guard (`if (this.prisma.auditLog?.findMany)` atau `tx.driver?.update`) agar mock unit test lama tidak error!
+3. Rincian implementasi:
+   - `src/modules/deliveries/services/deliveries.service.ts`:
+     * Pada `getDeliveries()` dan `getDeliveryById()`: include `proofOfDelivery: true` di dalam `stops: { orderBy: { sequence: 'asc' }, include: { proofOfDelivery: true } }`.
+     * Format setiap delivery agar menyertakan `totalItems`, `totalWeightKg`, `customerName`, `clientName`, `notes` (ambil `customerName`/`notes` dari `AuditLog` `action: 'DELIVERY_CREATED'` jika tersedia; fallback `clientName` ke `stops[0]?.destinationName || null`), dan pada setiap stop sertakan `pod` (`podId`, `receiverName`, `photoFileId`, `signatureFileId`, `photoUrl`, `signatureUrl`, `notes`, `submittedAt`, `completedAt`) jika `proofOfDelivery` ada, atau `null` jika tidak ada.
+     * Pada `createDelivery()`: jika `this.prisma.user?.findUnique` tersedia, ambil `organizationId` pembuat dan simpan ke `delivery.organizationId` jika ada.
+     * Pada `startDelivery()`: ubah `driver.operationalStatus` menjadi `'ON_DELIVERY'` (kecuali status driver saat ini `'EMERGENCY'`).
+     * Pada `completeDelivery()`, `completeDeliveryIfEligible()`, `cancelDelivery()`, dan `failDelivery()`: jika delivery memiliki `driverId`, cek apakah masih ada delivery lain milik driver tersebut dengan status `'EN_ROUTE'`; jika tidak ada dan status driver saat ini `'ON_DELIVERY'`, kembalikan `driver.operationalStatus` ke `'AVAILABLE'`.
+   - `src/modules/deliveries/services/delivery-stops.service.ts`:
+     * Pada `departToStop()`: pastikan `driver.operationalStatus` diset ke `'ON_DELIVERY'` jika saat ini `'AVAILABLE'` (jangan timpa `'EMERGENCY'`).
+   - `src/modules/pod/services/pod.service.ts`:
+     * Pada `getPodForDelivery()`: tambahkan `photoUrl: p.photoFileId ? \`/v1/files/\${p.photoFileId}/download\` : null` dan `signatureUrl: p.signatureFileId ? \`/v1/files/\${p.signatureFileId}/download\` : null`.
+   - `src/modules/users/users.service.ts` & `src/modules/auth/auth.service.ts`:
+     * Pada `UsersService.getUserById()` (`GET /v1/users/me`) dan `AuthService.login()`: sertakan `driver` lengkap beserta `plateNumber` dan `vehicle` (`{ id, plateNumber, vehicleType, capacityWeightKg }`) dari `activeVehicleId` atau `assignments` aktif.
+   - `src/modules/fleet/fleet.service.ts`:
+     * Pada `getAllActiveDriverLocations()`: tambahkan `vehicleCapacityKg` dan `capacityWeightKg` (number atau null) dari `activeAssignment?.vehicle?.capacityWeightKg`.
+   - `src/modules/emergencies/emergencies.service.ts`:
+     * Pada `getActiveEmergency(driverId)`: kembalikan `null` jika tidak ada emergency aktif (jangan lempar `NotFoundException`).
+4. Tambahkan unit test dan/atau E2E test baru untuk memverifikasi seluruh poin di atas (nested `pod` pada `stops[]`, `totalItems`/`totalWeightKg`/`customerName`, `vehicle`/`plateNumber` di `/users/me` & `/auth/login`, sinkronisasi `ON_DELIVERY` <-> `AVAILABLE`, dan `GET /v1/me/emergencies/active` mengembalikan `data: null`).
+5. Jalankan verifikasi wajib:
+   - `npm run build`
+   - `npm test`
+   - `JWT_SECRET_OR_KEY=test_secret_with_minimum_32_characters_length_here npm run test:e2e`
+   Pastikan semuanya lulus 100% tanpa error. Jangan commit dulu sebelum selesai diverifikasi.

@@ -126,7 +126,7 @@ describe('REST Telemetry Ingestion API (E2E)', () => {
       },
     });
     driverEntityB = await prisma.driver.create({
-      data: { userId: driverUserB.id, employeeCode: `DRV-B-${Date.now()}`, displayName: 'Driver B', phone: driverUserB.phone },
+      data: { userId: driverUserB.id, employeeCode: `DRV-B-${Date.now()}-${Math.floor(Math.random() * 10000)}`, displayName: 'Driver B', phone: driverUserB.phone },
     });
     driverDeviceB = await prisma.device.create({
       data: { userId: driverUserB.id, deviceIdentifier: `drvb-${Date.now()}`, platform: 'ANDROID', appVersion: '1.0.0' },

@@ -49,10 +49,12 @@ describe('Emergencies (SOS) Subsystem (E2E)', () => {
       create: { code: 'DRIVER', name: 'Driver' },
     });
 
+    const uniqueSuffix = () => `${Date.now().toString().slice(-5)}${Math.floor(1000 + Math.random() * 9000)}`;
+
     ownerUser = await prisma.user.create({
       data: {
-        username: `emg_own_${Date.now()}`,
-        phone: `+62818${Date.now().toString().slice(-8)}`,
+        username: `emg_own_${Date.now()}_${Math.floor(Math.random() * 10000)}`,
+        phone: `+62818${uniqueSuffix()}`,
         passwordHash: await hashPassword('Password123!'),
         roleId: ownerRole.id,
         status: 'ACTIVE',
@@ -72,8 +74,8 @@ describe('Emergencies (SOS) Subsystem (E2E)', () => {
 
     driverUser = await prisma.user.create({
       data: {
-        username: `emg_drv_${Date.now()}`,
-        phone: `+62821${Date.now().toString().slice(-8)}`,
+        username: `emg_drv_${Date.now()}_${Math.floor(Math.random() * 10000)}`,
+        phone: `+62821${uniqueSuffix()}`,
         passwordHash: await hashPassword('Password123!'),
         roleId: driverRole.id,
         status: 'ACTIVE',
@@ -88,7 +90,7 @@ describe('Emergencies (SOS) Subsystem (E2E)', () => {
     driverEntity = await prisma.driver.create({
       data: {
         userId: driverUser.id,
-        employeeCode: `EMP-EMG-${Date.now()}`,
+        employeeCode: `EMP-EMG-${Date.now()}-${Math.floor(Math.random() * 10000)}`,
         displayName: 'SOS Driver',
         phone: driverUser.phone,
         operationalStatus: 'AVAILABLE',
@@ -115,6 +117,16 @@ describe('Emergencies (SOS) Subsystem (E2E)', () => {
     await app.close();
   });
 
+  it('should return 200 with data: null on GET /v1/me/emergencies/active when no active SOS exists', async () => {
+    const res = await request(app.getHttpServer())
+      .get('/v1/me/emergencies/active')
+      .set('Authorization', `Bearer ${driverToken}`)
+      .expect(HttpStatus.OK);
+
+    expect(res.body.success).toBe(true);
+    expect(res.body.data).toBeNull();
+  });
+
   it('should trigger, list, acknowledge, and resolve SOS emergency lifecycle', async () => {
     // 1. Driver triggers SOS
     const triggerRes = await request(app.getHttpServer())
@@ -131,6 +143,12 @@ describe('Emergencies (SOS) Subsystem (E2E)', () => {
     const emergencyId = triggerRes.body.data.id;
     expect(emergencyId).toBeDefined();
     expect(triggerRes.body.data.status).toBe('TRIGGERED');
+
+    const activeRes = await request(app.getHttpServer())
+      .get('/v1/me/emergencies/active')
+      .set('Authorization', `Bearer ${driverToken}`)
+      .expect(HttpStatus.OK);
+    expect(activeRes.body.data.id).toBe(emergencyId);
 
     // Verify driver status updated to EMERGENCY
     const updatedDriver = await prisma.driver.findUnique({ where: { id: driverEntity.id } });
@@ -166,5 +184,11 @@ describe('Emergencies (SOS) Subsystem (E2E)', () => {
     // Driver operational status reverted to AVAILABLE
     const resolvedDriver = await prisma.driver.findUnique({ where: { id: driverEntity.id } });
     expect(resolvedDriver?.operationalStatus).toBe('AVAILABLE');
+
+    const afterResolveRes = await request(app.getHttpServer())
+      .get('/v1/me/emergencies/active')
+      .set('Authorization', `Bearer ${driverToken}`)
+      .expect(HttpStatus.OK);
+    expect(afterResolveRes.body.data).toBeNull();
   });
 });
